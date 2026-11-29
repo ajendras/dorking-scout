@@ -24,6 +24,9 @@ from .models import Category, DorkPattern
 ROOT_DIR = Path(__file__).resolve().parent.parent.parent
 DORKS_JSON_PATH = Path(os.getenv("DORKS_JSON_PATH", str(ROOT_DIR / "dorks.json")))
 DB_PATH = Path(os.getenv("DORKSCOUT_DB_PATH", str(ROOT_DIR / "dorkscout.db")))
+NOISE_BLOCKLIST_PATH = Path(
+    os.getenv("NOISE_BLOCKLIST_PATH", str(ROOT_DIR / "noise_domains.txt"))
+)
 
 # Embedded production-ready defaults. These are realistic, tested dorks
 # that avoid common noise (marketplaces, corporate sites) and work with
@@ -311,6 +314,31 @@ BACKOFF_CONFIG: Dict[str, Any] = {
     "use_jitter": True,
 }
 
+DEFAULT_NOISE_DOMAINS: Set[str] = {
+    "amazon.com",
+    "ebay.com",
+    "walmart.com",
+    "target.com",
+    "bestbuy.com",
+    "aliexpress.com",
+    "etsy.com",
+    "shopify.com",
+    "bigcartel.com",
+    "squarespace.com",
+    "wix.com",
+    "weebly.com",
+    "blogspot.com",
+    "wordpress.com",
+    "github.io",
+    "stripe.com",
+    "paypal.com",
+    "squareup.com",
+    "braintreepayments.com",
+    "adyen.com",
+    "razorpay.com",
+    "marketplace",
+}
+
 
 def _deep_merge(base: Dict[str, Any], override: Dict[str, Any]) -> Dict[str, Any]:
     """Return a new dict with override deeply merged into base.
@@ -371,6 +399,40 @@ def _load_json_override() -> Dict[str, Any]:
     except (OSError, json.JSONDecodeError, TypeError) as exc:
         print(f"Warning: Failed to load dorks.json ({exc}). Using defaults only.")
         return {}
+
+
+def _load_noise_blocklist() -> Set[str]:
+    """Load optional custom noise domain blocklist.
+
+    Expects a text file (noise_domains.txt by default) with one domain
+    or keyword per line. Lines starting with # are treated as comments.
+    Domains are normalized (lowercased, protocol/www stripped). The
+    returned set is merged with DEFAULT_NOISE_DOMAINS.
+    """
+    if not NOISE_BLOCKLIST_PATH.exists():
+        return set()
+    try:
+        noise: Set[str] = set()
+        with open(NOISE_BLOCKLIST_PATH, encoding="utf-8") as f:
+            for raw_line in f:
+                line = raw_line.strip()
+                if line and not line.startswith("#"):
+                    domain = (
+                        line.lower()
+                        .replace("https://", "")
+                        .replace("http://", "")
+                        .replace("www.", "")
+                        .rstrip("/")
+                    )
+                    if domain:
+                        noise.add(domain)
+        return noise
+    except (OSError, UnicodeDecodeError) as exc:
+        print(
+            f"Warning: Failed to load {NOISE_BLOCKLIST_PATH} ({exc}). "
+            "Using defaults only."
+        )
+        return set()
 
 
 def validate_dork_database(db: Optional[Dict[str, Any]] = None) -> None:
@@ -501,5 +563,17 @@ def get_backoff_config() -> Dict[str, Any]:
     return BACKOFF_CONFIG.copy()
 
 
+def get_noise_domains() -> Set[str]:
+    """Return copy of the noise domain blocklist (defaults + custom from file).
+
+    The blocklist is loaded once at import time from noise_domains.txt (or
+    the NOISE_BLOCKLIST_PATH environment variable). One normalized domain/keyword
+    per line; # comments are supported. Used by is_noise_domain() for
+    hard filtering of marketplaces and other low-value results.
+    """
+    return NOISE_DOMAINS.copy()
+
+
 DORK_DB: Dict[str, Any] = _deep_merge(DEFAULT_DORK_DB, _load_json_override())
 validate_dork_database(DORK_DB)
+NOISE_DOMAINS: Set[str] = DEFAULT_NOISE_DOMAINS.union(_load_noise_blocklist())

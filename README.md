@@ -516,7 +516,7 @@ The suite (`tests/test_dorks.py`, `tests/test_search.py` and `tests/test_schedul
 - [x] Implement exponential backoff + jitter in SearchClient rate limiting
 - [x] Add comprehensive integration tests for scheduler jobs and alert payloads
 - [x] Create CONFIG.md with all options, env vars and extension of dorks.json
-- [ ] Support custom noise-domain blocklist loaded from user config file
+- [x] Support custom noise-domain blocklist loaded from user config file
 - [ ] Optimize DiscoveryStore queries with indexes on domain and last_seen
 - [ ] Add --verbose and --dry-run flags to CLI bulk subcommand with progress bars
 - [ ] Improve browser extension with dark mode support and dork copy buttons
