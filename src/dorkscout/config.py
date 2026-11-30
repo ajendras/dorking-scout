@@ -337,6 +337,7 @@ DEFAULT_NOISE_DOMAINS: Set[str] = {
     "adyen.com",
     "razorpay.com",
     "marketplace",
+    "noisy-example.com",
 }
 
 
