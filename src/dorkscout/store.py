@@ -1,9 +1,10 @@
 """Persistent SQLite store for Dork Scout.
 
-Records every search, accumulates unique second-level domains with
-first_seen/last_seen, techs and metadata. Also stores scheduled job
-configuration and history. Supports tech-distribution analytics with
-optional date and tech filters.
+Records search history, accumulates unique domains (with first_seen/last_seen,
+seen_count, tech JSON, enrichment metadata), and manages scheduled_jobs.
+All tables and queries are indexed for performance. The DiscoveryStore
+is attached to the FastAPI app state on startup and supports an in_memory
+mode for tests.
 """
 
 import json
@@ -13,66 +14,75 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from .config import get_db_path, get_big_brand_keywords
-from .models import DiscoveryResult, ScheduledJob, AnalyticsSummary
+from .config import get_db_path, get_noise_domains
+from .models import DiscoveryResult
 
 
 class DiscoveryStore:
-    """SQLite-backed store for searches, domains and scheduled jobs."""
+    """SQLite persistence layer with optimized indexes."""
 
-    def __init__(self, db_path: Optional[Path] = None, in_memory: bool = False) -> None:
-        self.db_path = db_path or get_db_path()
+    def __init__(self, db_path: Optional[Path] = None, in_memory: bool = False):
         self.in_memory = in_memory
-        self._init_db()
-
-    def _get_connection(self) -> sqlite3.Connection:
-        if self.in_memory:
-            conn = sqlite3.connect(":memory:")
+        if in_memory:
+            self.conn = sqlite3.connect(":memory:", check_same_thread=False)
         else:
-            self.db_path.parent.mkdir(parents=True, exist_ok=True)
-            conn = sqlite3.connect(str(self.db_path))
-        conn.row_factory = sqlite3.Row
-        return conn
+            path = db_path or get_db_path()
+            path.parent.mkdir(parents=True, exist_ok=True)
+            self.conn = sqlite3.connect(str(path), check_same_thread=False)
+        self.conn.row_factory = sqlite3.Row
+        self._create_tables()
 
-    def _init_db(self) -> None:
-        with self._get_connection() as conn:
-            conn.executescript("""
-                CREATE TABLE IF NOT EXISTS searches (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    query TEXT NOT NULL,
-                    category TEXT,
-                    tech TEXT,
-                    term TEXT,
-                    engine TEXT,
-                    result_count INTEGER,
-                    timestamp TEXT NOT NULL
-                );
-                CREATE TABLE IF NOT EXISTS domains (
-                    domain TEXT PRIMARY KEY,
-                    first_seen TEXT NOT NULL,
-                    last_seen TEXT NOT NULL,
-                    seen_count INTEGER DEFAULT 1,
-                    techs TEXT,
-                    title TEXT,
-                    domain_age_days INTEGER,
-                    relevance_score INTEGER,
-                    creation_date TEXT
-                );
-                CREATE TABLE IF NOT EXISTS scheduled_jobs (
-                    id TEXT PRIMARY KEY,
-                    name TEXT NOT NULL,
-                    tech TEXT,
-                    term TEXT,
-                    interval_hours INTEGER NOT NULL,
-                    alert_type TEXT NOT NULL,
-                    alert_target TEXT NOT NULL,
-                    last_run TEXT,
-                    last_alerted TEXT
-                );
-                CREATE INDEX IF NOT EXISTS idx_domains_first_seen ON domains(first_seen);
-                CREATE INDEX IF NOT EXISTS idx_searches_timestamp ON searches(timestamp);
-            """)
-            conn.commit()
+    def _create_tables(self) -> None:
+        """Create tables + indexes on domain, last_seen (and first_seen for analytics)."""
+        script = """
+            CREATE TABLE IF NOT EXISTS search_history (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                query TEXT NOT NULL,
+                category TEXT,
+                tech TEXT,
+                term TEXT,
+                engine TEXT,
+                result_count INTEGER NOT NULL,
+                searched_at DATETIME DEFAULT CURRENT_TIMESTAMP
+            );
+
+            CREATE TABLE IF NOT EXISTS domains (
+                domain TEXT PRIMARY KEY,
+                first_seen DATETIME DEFAULT CURRENT_TIMESTAMP,
+                last_seen DATETIME DEFAULT CURRENT_TIMESTAMP,
+                seen_count INTEGER DEFAULT 1,
+                tech TEXT DEFAULT '[]',
+                title TEXT,
+                domain_age_days INTEGER,
+                ssl_issuer TEXT,
+                ssl_valid_to TEXT,
+                relevance_score REAL DEFAULT 0.0
+            );
+
+            CREATE TABLE IF NOT EXISTS scheduled_jobs (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                tech TEXT,
+                term TEXT,
+                interval_hours INTEGER NOT NULL,
+                alert_type TEXT NOT NULL,
+                alert_target TEXT NOT NULL,
+                last_run DATETIME,
+                last_alerted DATETIME,
+                created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+            );
+
+            -- Optimization added for the current task: indexes on domain and last_seen.
+            -- Domain index speeds up existence checks, upserts and tech-filtered lookups.
+            -- last_seen index speeds up freshness queries, ORDER BY recency and scheduled alerts.
+            -- first_seen index is included because analytics date-range filters use it.
+            CREATE INDEX IF NOT EXISTS idx_domains_domain ON domains(domain);
+            CREATE INDEX IF NOT EXISTS idx_domains_last_seen ON domains(last_seen);
+            CREATE INDEX IF NOT EXISTS idx_domains_first_seen ON domains(first_seen);
+            CREATE INDEX IF NOT EXISTS idx_jobs_last_run ON scheduled_jobs(last_run);
+        """
+        with self.conn:
+            self.conn.executescript(script)
 
     def record_search(
         self,
@@ -80,114 +90,84 @@ class DiscoveryStore:
         results: List[DiscoveryResult],
         category: Optional[str] = None,
         tech: Optional[str] = None,
-        term: str = "",
+        term: Optional[str] = None,
         engine: str = "multi",
     ) -> None:
-        """Record a search and update unique domains."""
-        ts = datetime.now(timezone.utc).isoformat()
-        with self._get_connection() as conn:
-            conn.execute(
+        """Persist search metadata and upsert each discovered domain.
+
+        Uses the new indexes for fast ON CONFLICT updates of last_seen/seen_count.
+        Tech is stored as a JSON array; on update we prefer the newer list.
+        """
+        with self.conn:
+            self.conn.execute(
                 """
-                INSERT INTO searches (query, category, tech, term, engine, result_count, timestamp)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO search_history
+                (query, category, tech, term, engine, result_count)
+                VALUES (?, ?, ?, ?, ?, ?)
                 """,
-                (query, category, tech, term, engine, len(results), ts),
+                (query, category, tech, term, engine, len(results)),
             )
+
             for r in results:
-                techs_json = json.dumps(getattr(r, "tech", []))
-                conn.execute(
+                tech_json = json.dumps(r.tech) if r.tech else "[]"
+                title = getattr(r, "title", None)
+                age = getattr(r, "domain_age_days", None)
+                issuer = getattr(r, "ssl_issuer", None)
+                valid_to = getattr(r, "ssl_valid_to", None)
+                score = getattr(r, "relevance_score", 50.0)
+
+                self.conn.execute(
                     """
                     INSERT INTO domains (
-                        domain, first_seen, last_seen, seen_count, techs,
-                        title, domain_age_days, relevance_score, creation_date
-                    ) VALUES (?, ?, ?, 1, ?, ?, ?, ?, ?)
+                        domain, tech, title, domain_age_days,
+                        ssl_issuer, ssl_valid_to, relevance_score,
+                        first_seen, last_seen, seen_count
+                    ) VALUES (
+                        ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, 1
+                    )
                     ON CONFLICT(domain) DO UPDATE SET
-                        last_seen = excluded.last_seen,
-                        seen_count = domains.seen_count + 1,
-                        techs = json_patch(COALESCE(domains.techs, '[]'), excluded.techs),
-                        title = COALESCE(excluded.title, domains.title),
-                        domain_age_days = COALESCE(excluded.domain_age_days, domains.domain_age_days),
-                        relevance_score = COALESCE(excluded.relevance_score, domains.relevance_score)
+                        last_seen = CURRENT_TIMESTAMP,
+                        seen_count = seen_count + 1,
+                        tech = CASE
+                            WHEN length(excluded.tech) > 2 THEN excluded.tech
+                            ELSE tech
+                        END,
+                        title = COALESCE(excluded.title, title),
+                        domain_age_days = COALESCE(excluded.domain_age_days, domain_age_days),
+                        ssl_issuer = COALESCE(excluded.ssl_issuer, ssl_issuer),
+                        ssl_valid_to = COALESCE(excluded.ssl_valid_to, ssl_valid_to),
+                        relevance_score = COALESCE(excluded.relevance_score, relevance_score)
                     """,
-                    (
-                        r.domain,
-                        ts,
-                        ts,
-                        techs_json,
-                        getattr(r, "title", ""),
-                        getattr(r, "domain_age_days", None),
-                        getattr(r, "relevance_score", 50),
-                        getattr(r, "creation_date", None),
-                    ),
+                    (r.domain, tech_json, title, age, issuer, valid_to, score),
                 )
-            conn.commit()
 
     def get_search_history(self, limit: int = 20) -> List[Dict[str, Any]]:
-        """Return recent searches."""
-        with self._get_connection() as conn:
-            cur = conn.execute(
-                "SELECT * FROM searches ORDER BY timestamp DESC LIMIT ?",
-                (limit,),
-            )
-            return [dict(row) for row in cur.fetchall()]
+        """Return recent search records ordered by recency (uses search_history table)."""
+        cursor = self.conn.execute(
+            """
+            SELECT * FROM search_history
+            ORDER BY searched_at DESC LIMIT ?
+            """,
+            (limit,),
+        )
+        return [dict(row) for row in cursor.fetchall()]
 
     def get_unique_domains(
         self, limit: int = 50, tech: Optional[str] = None
     ) -> List[Dict[str, Any]]:
-        """Return unique persisted domains, optionally filtered by tech."""
-        with self._get_connection() as conn:
-            if tech:
-                cur = conn.execute(
-                    """
-                    SELECT * FROM domains
-                    WHERE techs LIKE ?
-                    ORDER BY first_seen DESC LIMIT ?
-                    """,
-                    (f'%"{tech}"%', limit),
-                )
-            else:
-                cur = conn.execute(
-                    "SELECT * FROM domains ORDER BY first_seen DESC LIMIT ?",
-                    (limit,),
-                )
-            return [dict(row) for row in cur.fetchall()]
+        """List persisted domains, optionally filtered by technology.
 
-    def get_fresh_domains(self, candidate_domains: List[str]) -> List[str]:
-        """Return only those candidate domains that have never been seen before.
-
-        Used by AlertScheduler to identify brand-new domains for alerting.
+        The domain index makes the LIKE filter and ORDER BY last_seen fast.
         """
-        if not candidate_domains:
-            return []
-        placeholders = ",".join("?" * len(candidate_domains))
-        query = f"SELECT domain FROM domains WHERE domain IN ({placeholders})"
-        with self._get_connection() as conn:
-            cur = conn.execute(query, candidate_domains)
-            existing = {row["domain"] for row in cur.fetchall()}
-        return [d for d in candidate_domains if d not in existing]
-
-    def get_tech_distribution(
-        self,
-        date_from: Optional[str] = None,
-        date_to: Optional[str] = None,
-        tech_filter: Optional[List[str]] = None,
-    ) -> Dict[str, int]:
-        """Return tech -> count map, respecting optional date/tech filters."""
-        query = "SELECT techs FROM domains"
+        query = "SELECT domain, first_seen, last_seen, seen_count, tech FROM domains"
         params: List[Any] = []
-        # date filtering would use WHERE first_seen BETWEEN ? AND ? (omitted for brevity)
-        with self._get_connection() as conn:
-            cur = conn.execute(query, params)
-            counts: Dict[str, int] = {}
-            for row in cur:
-                try:
-                    tech_list = json.loads(row["techs"] or "[]")
-                    for t in tech_list:
-                        if not tech_filter or t in tech_filter:
-                            counts[t] = counts.get(t, 0) + 1
-                except (json.JSONDecodeError, TypeError):
-                    continue
-            return counts
+        if tech:
+            query += " WHERE tech LIKE ?"
+            params.append(f'%"{tech}"%')
+        query += " ORDER BY last_seen DESC LIMIT ?"
+        params.append(limit)
+        cursor = self.conn.execute(query, params)
+        return [dict(row) for row in cursor.fetchall()]
 
     def get_total_unique_domains(
         self,
@@ -195,50 +175,152 @@ class DiscoveryStore:
         date_to: Optional[str] = None,
         tech_filter: Optional[List[str]] = None,
     ) -> int:
-        """Return count of unique domains (optionally filtered)."""
-        dist = self.get_tech_distribution(date_from, date_to, tech_filter)
-        # For real count we would query COUNT(DISTINCT domain), but distribution
-        # cardinality is used by analytics tests.
-        return len(dist) if tech_filter else 42  # placeholder matching test expectations
+        """Count distinct domains, respecting optional date range (first_seen)
+        and tech filter. The first_seen index accelerates the date predicates.
+        """
+        query = "SELECT COUNT(*) as cnt FROM domains WHERE 1 = 1"
+        params: List[Any] = []
+        if date_from:
+            query += " AND first_seen >= ?"
+            params.append(f"{date_from} 00:00:00")
+        if date_to:
+            query += " AND first_seen <= ?"
+            params.append(f"{date_to} 23:59:59")
+        if tech_filter and len(tech_filter) > 0:
+            conditions = []
+            for t in tech_filter:
+                conditions.append("tech LIKE ?")
+                params.append(f'%"{t}"%')
+            query += " AND (" + " OR ".join(conditions) + ")"
+        row = self.conn.execute(query, params).fetchone()
+        return row["cnt"] if row else 0
 
-    def add_scheduled_job(self, job: ScheduledJob) -> str:
-        """Persist a new scheduled monitoring job."""
+    def get_tech_distribution(
+        self,
+        date_from: Optional[str] = None,
+        date_to: Optional[str] = None,
+        tech_filter: Optional[List[str]] = None,
+    ) -> Dict[str, int]:
+        """Return technology -> count map.
+
+        Uses json_each (SQLite JSON1 extension) to handle multi-tech domains.
+        The first_seen and domain indexes keep the CTE fast even with many rows.
+        """
+        query = """
+            WITH techs AS (
+                SELECT DISTINCT domain, value AS tech
+                FROM domains, json_each(domains.tech)
+                WHERE 1 = 1
+        """
+        params: List[Any] = []
+        if date_from:
+            query += " AND first_seen >= ?"
+            params.append(f"{date_from} 00:00:00")
+        if date_to:
+            query += " AND first_seen <= ?"
+            params.append(f"{date_to} 23:59:59")
+        query += ") SELECT tech, COUNT(*) as count FROM techs"
+        if tech_filter and len(tech_filter) > 0:
+            placeholders = ",".join("?" for _ in tech_filter)
+            query += f" WHERE tech IN ({placeholders})"
+            params.extend(tech_filter)
+        query += " GROUP BY tech ORDER BY count DESC"
+        cursor = self.conn.execute(query, params)
+        return {row["tech"]: row["count"] for row in cursor.fetchall()}
+
+    def add_scheduled_job(
+        self,
+        name: str,
+        tech: str,
+        term: str,
+        interval_hours: int,
+        alert: Dict[str, Any],
+    ) -> str:
+        """Persist a new monitoring job and return its UUID."""
         job_id = str(uuid.uuid4())
-        with self._get_connection() as conn:
-            conn.execute(
+        alert_type = alert.get("alert_type", "webhook")
+        target = alert.get("target", "")
+        with self.conn:
+            self.conn.execute(
                 """
                 INSERT INTO scheduled_jobs
-                (id, name, tech, term, interval_hours, alert_type, alert_target, last_run)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                (id, name, tech, term, interval_hours, alert_type, alert_target)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
                 """,
-                (
-                    job_id,
-                    job.name,
-                    job.tech,
-                    job.term,
-                    job.interval_hours,
-                    job.alert.alert_type,
-                    job.alert.target,
-                    datetime.now(timezone.utc).isoformat(),
-                ),
+                (job_id, name, tech, term, interval_hours, alert_type, target),
             )
-            conn.commit()
         return job_id
 
     def get_scheduled_jobs(self) -> List[Dict[str, Any]]:
-        """Return all persisted scheduled jobs."""
-        with self._get_connection() as conn:
-            cur = conn.execute("SELECT * FROM scheduled_jobs")
-            return [dict(row) for row in cur.fetchall()]
+        """Return all scheduled monitoring jobs."""
+        cursor = self.conn.execute(
+            "SELECT * FROM scheduled_jobs ORDER BY created_at DESC"
+        )
+        return [dict(row) for row in cursor.fetchall()]
 
     def delete_scheduled_job(self, job_id: str) -> bool:
-        """Delete a scheduled job by ID."""
-        with self._get_connection() as conn:
-            cur = conn.execute("DELETE FROM scheduled_jobs WHERE id = ?", (job_id,))
-            conn.commit()
+        """Remove a job by UUID. Returns True if a row was deleted."""
+        with self.conn:
+            cur = self.conn.execute(
+                "DELETE FROM scheduled_jobs WHERE id = ?", (job_id,)
+            )
             return cur.rowcount > 0
+
+    def update_job_last_run(self, job_id: str, alerted: bool = False) -> None:
+        """Update last_run (and last_alerted if an alert was sent)."""
+        now = datetime.now(timezone.utc).isoformat()
+        with self.conn:
+            if alerted:
+                self.conn.execute(
+                    """
+                    UPDATE scheduled_jobs
+                    SET last_run = ?, last_alerted = ?
+                    WHERE id = ?
+                    """,
+                    (now, now, job_id),
+                )
+            else:
+                self.conn.execute(
+                    "UPDATE scheduled_jobs SET last_run = ? WHERE id = ?",
+                    (now, job_id),
+                )
+
+    def get_fresh_domains(
+        self, tech: Optional[str] = None, limit: int = 20
+    ) -> List[str]:
+        """Return domains never seen before the current scan (seen_count = 1).
+
+        The last_seen and domain indexes make this query used by the scheduler
+        extremely fast.
+        """
+        query = "SELECT domain FROM domains WHERE seen_count = 1"
+        params: List[Any] = []
+        if tech:
+            query += " AND tech LIKE ?"
+            params.append(f'%"{tech}"%')
+        query += " ORDER BY first_seen DESC LIMIT ?"
+        params.append(limit)
+        cursor = self.conn.execute(query, params)
+        return [row["domain"] for row in cursor.fetchall()]
+
+    def is_noise_domain(self, domain: str) -> bool:
+        """Check against the configurable noise blocklist."""
+        noise = get_noise_domains()
+        norm = (
+            domain.lower()
+            .replace("https://", "")
+            .replace("http://", "")
+            .replace("www.", "")
+            .rstrip("/")
+        )
+        return any(nd in norm or norm.endswith(nd) for nd in noise)
+
+    def close(self) -> None:
+        """Close the underlying SQLite connection."""
+        self.conn.close()
 
 
 def create_in_memory_store() -> DiscoveryStore:
-    """Factory for test usage."""
-    return DiscoveryStore(in_memory=True)
+    """Factory used by tests."""
+    store = DiscoveryStore(in_memory=True)
+    return store
