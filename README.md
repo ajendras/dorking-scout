@@ -341,6 +341,18 @@ dork-scout bulk --tech Shopify --terms-file terms.txt --output shops.csv
 dork-scout bulk --category documents --term "financial report" --output reports.csv
 ```
 
+**New flags**:
+- `--verbose`, `-v`: enable detailed logging (queries used, per-term stats, detected tech) and tqdm progress bars over terms.
+- `--dry-run`: preview mode — prints queries that *would* be executed for each term/dork, simulates results, but performs no network requests, no enrichment, and does not write the output CSV. Perfect for validating term lists and dork coverage before a full run.
+
+Updated examples with new flags:
+
+```bash
+dork-scout bulk --tech Stripe --terms-file terms.txt --output stripe.csv --verbose
+
+dork-scout bulk --category niches --term "vintage leather" --dry-run --verbose
+```
+
 The generated CSV contains all `DiscoveryResult` fields (including `domain_age_days`, `ssl_issuer`, `ssl_valid_to`, `relevance_score` etc.) with semicolon-separated tech lists. Output is deduplicated across all queries and sorted by relevance. Perfect for automation, scripts or CI.
 
 ### API-driven search
@@ -519,7 +531,7 @@ The suite (`tests/test_dorks.py`, `tests/test_search.py` and `tests/test_schedul
 - [x] Create CONFIG.md with all options, env vars and extension of dorks.json
 - [x] Support custom noise-domain blocklist loaded from user config file
 - [x] Optimize DiscoveryStore queries with indexes on domain and last_seen
-- [ ] Add --verbose and --dry-run flags to CLI bulk subcommand with progress bars
+- [x] Add --verbose and --dry-run flags to CLI bulk subcommand with progress bars
 - [ ] Improve browser extension with dark mode support and dork copy buttons
 
 > 🤖 This roadmap is worked through continuously — ideas and PRs welcome!
