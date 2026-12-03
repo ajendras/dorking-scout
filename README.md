@@ -100,7 +100,7 @@ Interactive pie/bar charts + table showing tech distribution and counts across a
 </td>
 <td colspan="2">
 🧩 <b>Browser Extension</b><br>
-Companion Chrome extension that detects technologies on the current page (Wappalyzer-style signatures) and offers one-click dork suggestions that open Google with the exact curated pattern
+Companion Chrome/Edge extension with Wappalyzer-style detection, dark mode support (system preference + toggle), per-dork copy buttons and one-click Google search. Works offline with bundled patterns or uses local API for latest dorks.
 </td>
 </tr>
 <tr>
@@ -385,7 +385,7 @@ Returns recent searches, result counts and total unique domains persisted in the
 
 ### Browser Extension
 
-A companion Chrome/Edge extension lives in the `extension/` directory. It performs lightweight technology detection on the current page using the same regex signatures as the Python backend (inspired by Wappalyzer). Detected technologies that match the curated dork database are presented with one-click buttons that open Google using the exact high-signal dork.
+A companion Chrome/Edge extension lives in the `extension/` directory. It performs lightweight technology detection on the current page using the same regex signatures as the Python backend (inspired by Wappalyzer). Detected technologies that match the curated dork database are presented in a clean popup UI with **dark mode support** (auto-detects system preference with manual toggle) and **copy buttons** for each dork pattern. One-click "Search" buttons open Google with the exact high-signal dork.
 
 **Installation**
 
@@ -532,7 +532,7 @@ The suite (`tests/test_dorks.py`, `tests/test_search.py` and `tests/test_schedul
 - [x] Support custom noise-domain blocklist loaded from user config file
 - [x] Optimize DiscoveryStore queries with indexes on domain and last_seen
 - [x] Add --verbose and --dry-run flags to CLI bulk subcommand with progress bars
-- [ ] Improve browser extension with dark mode support and dork copy buttons
+- [x] Improve browser extension with dark mode support and dork copy buttons
 
 > 🤖 This roadmap is worked through continuously — ideas and PRs welcome!
 <!-- roadmap:end -->

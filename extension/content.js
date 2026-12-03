@@ -1,78 +1,60 @@
-const TECH_SIGNATURES = {
-    "Shopify": [
-        /powered by shopify/i,
-        /cdn\.shopify\.com/i,
-        /Shopify\.Checkout/i,
-        /"shopify":/i,
-        /shopify\.theme/i,
-        /\/cart\/add.*shopify/i
-    ],
-    "Stripe": [
-        /js\.stripe\.com/i,
-        /checkout\.stripe\.com/i,
-        /Stripe\(/i,
-        /data-stripe/i,
-        /stripe\.js/i,
-        /"stripe":\s*\{/i
-    ],
-    "PayPal": [
-        /paypalobjects\.com/i,
-        /PayPal\.Buttons/i,
-        /paypal\.com\/sdk/i,
-        /btn_paypal/i,
-        /paypal-express/i
-    ],
-    "Square": [
-        /squareup\.com/i,
-        /sqpaymentform/i,
-        /square\.site/i,
-        /commerce\.square/i
-    ],
-    "WooCommerce": [
-        /woocommerce/i,
-        /wc-/i,
-        /\/wp-content\/plugins\/woocommerce/i,
-        /var wc_add_to_cart_params/i,
-        /woocommerce-checkout/i
-    ],
-    "Magento": [
-        /mage-/i,
-        /magento/i,
-        /mage\.js/i,
-        /static\/version/i
-    ],
-    "BigCommerce": [
-        /bigcommerce/i,
-        /stencil/i,
-        /bcapp/i
-    ]
+/**
+ * Dork Scout Content Script
+ * Runs lightweight detection on every page and updates the extension badge.
+ * Detection signatures are kept in sync with popup.js and the Python backend.
+ */
+
+const SIGNATURES = {
+    "Stripe": [/stripe\.com|checkout\.stripe/i, /Powered by Stripe/i],
+    "PayPal": [/paypal\.com|paypalobjects/i, /PayPal/i],
+    "Square": [/square(up)?\.com/i, /Powered by Square/i],
+    "Shopify": [/\.myshopify\.com|shopify/i, /Powered by Shopify/i],
+    "WooCommerce": [/woocommerce|wc-/i],
+    "WordPress": [/wp-(content|includes|json)/i, /Powered by WordPress/i],
+    "React": [/react/i],
+    "Cloudflare": [/cloudflare|cf-ray/i]
 };
 
-function detectTechnologies(html) {
-    if (!html || typeof html !== "string" || html.length < 50) {
-        return [];
-    }
-    const htmlLower = html.toLowerCase();
-    const detected = new Set();
+function detectTechnologies() {
+    const html = document.documentElement.outerHTML || document.body.innerHTML;
+    const found = new Set();
     
-    for (const [tech, patterns] of Object.entries(TECH_SIGNATURES)) {
-        for (const pattern of patterns) {
-            if (pattern.test(htmlLower)) {
-                detected.add(tech);
+    Object.keys(SIGNATURES).forEach(tech => {
+        for (const regex of SIGNATURES[tech]) {
+            if (regex.test(html)) {
+                found.add(tech);
                 break;
             }
         }
-    }
-    return Array.from(detected).sort();
+    });
+    
+    return Array.from(found);
 }
 
-chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
-    if (request.action === "getDetections") {
-        // Use the full document HTML for detection (same approach as Python detector)
-        const html = document.documentElement.outerHTML;
-        const technologies = detectTechnologies(html);
-        sendResponse({ technologies: technologies });
+function updateBadge(detected) {
+    const count = detected.length;
+    if (count > 0) {
+        chrome.runtime.sendMessage({
+            action: "updateBadge",
+            count: count.toString(),
+            color: "#6f8a5e"
+        });
     }
-    // Return true to indicate we will respond asynchronously
-    return true;
+}
+
+// Run detection when the page finishes loading
+window.addEventListener('load', () => {
+    const detected = detectTechnologies();
+    if (detected.length > 0) {
+        updateBadge(detected);
+    }
+});
+
+// Also allow manual refresh from popup
+chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+    if (message.action === "runDetection") {
+        const detected = detectTechnologies();
+        updateBadge(detected);
+        sendResponse({ detected: detected });
+    }
 });
