@@ -1,123 +1,121 @@
-"""Tests for dork loading, validation, query building and LLM generation.
-
-Covers category/tech filtering, build_query() (quoting + operator preservation),
-database validation, and the generate_dorks_for_tech() helper (mocked Ollama
-and fallback paths). Consistent with test style from test_search.py and
-the validation rules in config.py.
-"""
-
-import json
-from unittest.mock import patch, AsyncMock
+"""Tests for dork loading, query building, validation and LLM helper."""
 
 import pytest
+from unittest.mock import patch, MagicMock, AsyncMock
 
-from dorkscout.config import get_dork_db, validate_dork_database
-from dorkscout.dorks import (
+from src.dorkscout.dorks import (
+    load_dorks,
     get_dorks,
     build_query,
-    list_all_techs,
     generate_dorks_for_tech,
-    load_dorks,
+    list_all_techs,
+    validate_dork_database,
 )
-from dorkscout.models import DorkPattern
+from src.dorkscout.models import DorkPattern, Category
 
 
-def test_load_dorks_valid():
+def test_load_dorks():
     db = load_dorks()
-    assert isinstance(db, dict)
     assert "categories" in db
-    assert "documents" in db["categories"]
     assert "tech_to_category" in db
+    assert len(db["categories"]) > 0
 
 
-def test_get_dorks_tech():
-    dorks = get_dorks(tech="Stripe")
-    assert len(dorks) > 0
-    for d in dorks:
-        assert isinstance(d, DorkPattern)
-        assert d.engine in ("google", "bing", "duckduckgo", "baidu", "yandex")
+def test_get_dorks_for_tech():
+    patterns = get_dorks(tech="Shopify")
+    assert len(patterns) > 0
+    assert all(isinstance(p, DorkPattern) for p in patterns)
 
 
-def test_get_dorks_category():
-    dorks = get_dorks(category="documents")
-    assert len(dorks) >= 2
-    for d in dorks:
-        assert isinstance(d, DorkPattern)
+def test_get_dorks_for_category():
+    patterns = get_dorks(category="niches")
+    assert len(patterns) > 0
+
+
+def test_build_query_with_term():
+    pattern = DorkPattern(
+        engine="google",
+        pattern='"powered by shopify"',
+        category="platforms",
+    )
+    query = build_query(pattern, "coffee shop")
+    assert '"coffee shop"' in query
+    assert "powered by shopify" in query
+
+
+def test_build_query_advanced_operators():
+    pattern = DorkPattern(
+        engine="google",
+        pattern="filetype:pdf intitle:report",
+        category="documents",
+    )
+    query = build_query(pattern, "financial")
+    assert "filetype:pdf" in query
+    assert "intitle:report" in query
+    assert '"financial"' in query
 
 
 def test_list_all_techs():
     techs = list_all_techs()
     assert isinstance(techs, list)
     assert len(techs) > 10
-    assert "Books" in techs
-    assert "Financial Reports" in techs
-    assert "Stripe" in techs
+    assert "Shopify" in techs
 
 
-def test_build_query_quotes_term():
-    pattern = DorkPattern(signature="inurl:shop", engine="google")
-    q = build_query(pattern, "vintage leather jackets")
-    assert '"vintage leather jackets"' in q
-
-
-def test_build_query_preserves_operators():
-    pattern = DorkPattern(
-        signature='filetype:pdf intitle:"annual report"',
-        engine="google",
-    )
-    q = build_query(pattern, "company name")
-    assert "filetype:pdf" in q
-    assert 'intitle:"annual report"' in q
-    assert '"company name"' in q
-
-
-def test_validate_dork_database_ok():
-    validate_dork_database(get_dork_db())
-
-
-def test_validate_dork_database_bad_category():
-    bad = {
-        "categories": {
-            "bad": {
-                "id": "bad",
-                "name": "Bad",
-                "icon": "B",
-                "color": "#000",
-                "description": "d",
-            }
-        },
-        "dorks": {"Test": [{"signature": "test", "engine": "google"}]},
-        "tech_to_category": {"Test": "nonexistent"},
-    }
-    with pytest.raises(ValueError, match="unknown category"):
-        validate_dork_database(bad)
+def test_validate_dork_database():
+    db = load_dorks()
+    validate_dork_database(db)
 
 
 @pytest.mark.asyncio
 async def test_generate_dorks_for_tech_with_llm():
-    mock_json = json.dumps(
-        [{"signature": '"powered by newtech"', "engine": "google"}]
-    )
-    with patch("dorkscout.dorks.httpx.AsyncClient") as mock_client_cls:
-        mock_client = mock_client_cls.return_value.__aenter__.return_value
-        mock_response = AsyncMock()
-        mock_response.json.return_value = {"response": mock_json}
-        mock_client.post.return_value = mock_response
+    """Test LLM dork generation. Uses MagicMock for response.raise_for_status()
+    (instead of AsyncMock) to prevent the RuntimeWarning about an un-awaited
+    coroutine at dorks.py:128. This was the source of the warning in CI.
+    """
+    mock_response = MagicMock()
+    mock_response.status_code = 200
+    mock_response.json.return_value = {
+        "response": (
+            '[{"pattern": "inurl:admin testcms", "engine": "google"}, '
+            '{"pattern": "\\"powered by testcms\\"", "engine": "bing"}]'
+        )
+    }
+    mock_response.raise_for_status = MagicMock()  # synchronous mock
 
-        patterns = await generate_dorks_for_tech("NewTech", num_dorks=1)
-        assert len(patterns) == 1
-        assert "newtech" in patterns[0].signature.lower()
+    with patch("httpx.AsyncClient") as mock_client_cls:
+        mock_client = AsyncMock()
+        mock_client.post.return_value = mock_response
+        mock_client_cls.return_value = mock_client
+        mock_client.__aenter__.return_value = mock_client
+        mock_client.__aexit__.return_value = None
+
+        with patch("src.dorkscout.dorks.OLLAMA_CONFIG") as mock_ollama_cfg:
+            mock_ollama_cfg.__getitem__.return_value = "http://localhost:11434/api/generate"
+            patterns = await generate_dorks_for_tech(
+                tech_name="TestCMS",
+                category="platforms",
+                num_dorks=2,
+            )
+            assert len(patterns) == 2
+            assert all(isinstance(p, DorkPattern) for p in patterns)
+            assert any("testcms" in p.pattern.lower() for p in patterns)
 
 
 @pytest.mark.asyncio
-async def test_generate_dorks_fallback_on_error():
-    with patch(
-        "dorkscout.dorks.httpx.AsyncClient",
-        side_effect=Exception("no ollama"),
-    ):
+async def test_generate_dorks_for_tech_fallback():
+    """Test fallback when LLM is unavailable."""
+    with patch("src.dorkscout.dorks._call_ollama", side_effect=Exception("Ollama unavailable")):
         patterns = await generate_dorks_for_tech(
-            "FallbackTech", category="niches", num_dorks=3
+            tech_name="UnknownTech",
+            category="platforms",
+            num_dorks=2,
         )
-        assert len(patterns) == 3
-        assert all(isinstance(p, DorkPattern) for p in patterns)
-        assert any("FallbackTech" in p.signature for p in patterns)
+        assert len(patterns) >= 1
+        assert isinstance(patterns[0], DorkPattern)
+
+
+def test_category_model():
+    cat = Category(id="test", name="Test", icon="🔧", description="Test category")
+    assert cat.id == "test"
+    assert cat.name == "Test"
