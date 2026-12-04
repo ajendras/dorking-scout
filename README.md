@@ -121,6 +121,12 @@ Persistent background jobs (APScheduler) that run curated searches on an interva
 Heuristic scoring (0-100) that heavily penalizes big brands/marketplaces via keyword list (amazon, etsy, shopify.com etc.) while rewarding independent domains with sensible age. Results are sorted by <code>relevance_score</code> descending.
 </td>
 </tr>
+<tr>
+<td colspan="3">
+🕒 <b>Schedules UI (new)</b><br>
+HTMX-powered page at <code>/schedules</code> providing full CRUD on <code>AlertScheduler</code> jobs. Live table displays status, last-run (and next-run), with one-click Run Now, Add, Edit and Delete. Table refreshes automatically via HTMX polling; consistent earthy Tailwind design.
+</td>
+</tr>
 </table>
 
 ## 🗄️ Persistent Storage
@@ -298,6 +304,17 @@ Edit `ALERT_CONFIG["smtp"]` in `src/dorkscout/config.py` with your SMTP credenti
 
 The scheduler respects the same rate limits and deduplication logic as interactive searches. Freshness is determined by absence from the `domains` table; `last_alerted` is updated after a successful alert.
 
+### Schedules UI (new)
+
+Navigate to **http://127.0.0.1:8000/schedules**. The page shows a live-updating table of all `AlertScheduler` jobs with columns for name, tech, term, interval, last run, status and actions.
+
+- **Add new job**: Use the form at the top (HTMX POST). Supports all fields from the JSON API.
+- **Live status & last-run**: Click **Refresh** or let the table auto-poll every 30 s via HTMX. Status reflects APScheduler state; last-run is pulled from the `scheduled_jobs` table.
+- **Actions**: "Run Now" triggers immediate execution (background task), "Delete" removes the job from both scheduler and store.
+- The UI reuses the same warm organic Tailwind design (olive/terracotta) as the rest of the app and returns HTML fragments for seamless partial updates.
+
+All changes are persisted; restarting the server reloads jobs from SQLite.
+
 ### Analytics Dashboard (new)
 
 Navigate to **http://127.0.0.1:8000/analytics** (or click the Analytics tab in the UI). The page displays:
@@ -442,7 +459,7 @@ Key highlights retained from the previous table:
 
 ```mermaid
 flowchart TD
-    UI[Browser + HTMX] --> Web[web.py routes<br/>index, category_page, analytics]
+    UI[Browser + HTMX] --> Web[web.py routes<br/>index, analytics, /schedules (CRUD + partials)]
     Web --> API[api.py router<br/>/api/search, /api/export, /api/history, /api/generate_dorks, /api/dorks, /api/schedules, /api/analytics]
     API --> Dorks[dorks.py<br/>get_dorks() • build_query() • generate_dorks_for_tech()]
     Dorks --> Config[config.py<br/>DORK_DB + SEARCH_ENGINES + OLLAMA_CONFIG + ALERT_CONFIG + DB_PATH + BIG_BRAND_KEYWORDS]
@@ -462,12 +479,13 @@ flowchart TD
     EXT --> POPUP[Popup UI<br/>shows detected tech + one-click Google dorks]
     POPUP --> API
     Analytics[Analytics UI + Chart.js<br/>with live date-range + tech filters] --> API
+    SchedulesUI[/schedules HTMX UI<br/>live table, CRUD forms, polling] --> Web
     CLI[CLI (main.py)<br/>bulk subcommand] --> Search
     CLI --> Detector
     CLI --> Models
 ```
 
-The codebase separates concerns cleanly: `dorks.py` and `config.py` manage the curated database, `search.py` handles async multi-engine queries with noise filtering, `detector.py` adds technology fingerprints (now 180+ signatures) plus domain/SSL enrichment from free sources and the new relevance scoring, `store.py` provides persistent history (now including scheduled jobs and tech-distribution aggregation with filters and performance indexes), `scheduler.py` runs background monitoring with APScheduler, and FastAPI routers (`api.py`, `web.py`) serve both the organic UI and JSON endpoints. All heavy lifting runs in background workers so the HTMX interface stays responsive. The new local-LLM helper lives in `dorks.py` and talks directly to Ollama's REST API. The companion browser extension brings the same detection logic to the browser and surfaces curated dorks instantly. Email alerts use the Python standard library; webhooks are sent asynchronously. The new analytics dashboard pulls live aggregates from the store (with new filter support) and renders them with Chart.js. The new CLI bulk subcommand (in `main.py`) reuses `SearchClient`, `bulk_process()` and `_write_csv()` from `search.py` for consistent headless CSV output.
+The codebase separates concerns cleanly: `dorks.py` and `config.py` manage the curated database, `search.py` handles async multi-engine queries with noise filtering, `detector.py` adds technology fingerprints (now 180+ signatures) plus domain/SSL enrichment from free sources and the new relevance scoring, `store.py` provides persistent history (now including scheduled jobs and tech-distribution aggregation with filters and performance indexes), `scheduler.py` runs background monitoring with APScheduler, and FastAPI routers (`api.py`, `web.py`) serve both the organic UI and JSON endpoints. All heavy lifting runs in background workers so the HTMX interface stays responsive. The new local-LLM helper lives in `dorks.py` and talks directly to Ollama's REST API. The companion browser extension brings the same detection logic to the browser and surfaces curated dorks instantly. Email alerts use the Python standard library; webhooks are sent asynchronously. The new analytics dashboard pulls live aggregates from the store (with new filter support) and renders them with Chart.js. The new CLI bulk subcommand (in `main.py`) reuses `SearchClient`, `bulk_process()` and `_write_csv()` from `search.py` for consistent headless CSV output. The new `/schedules` UI adds dedicated routes and partial HTML responses for a fully functional, live job manager.
 
 ## 📁 Project structure
 
@@ -491,7 +509,7 @@ The codebase separates concerns cleanly: `dorks.py` and `config.py` manage the c
 │   ├── store.py                   # Persistent SQLite layer (DiscoveryStore) — now includes scheduled_jobs + get_tech_distribution() + get_total_unique_domains() with date-range and tech filters + indexes on domain and last_seen
 │   ├── scheduler.py               # AlertScheduler, APScheduler integration, freshness detection + email/webhook delivery (new)
 │   ├── api.py                     # /api/categories, /api/search (POST), /api/export, /api/history, /api/generate_dorks, /api/dorks, /api/schedules, /api/analytics (now accepts date_from/date_to/tech)
-│   └── web.py                     # UI routes serving Jinja2 templates with HTMX (now includes /analytics with initial context)
+│   └── web.py                     # UI routes serving Jinja2 templates with HTMX (now includes /schedules with live table, CRUD forms and partial HTML responses)
 ├── examples/
 │   ├── discover_payments.py       # Stripe + gift-card example with CSV export
 │   ├── niche_books.py             # Product-niche demo exporting unique domains
@@ -499,7 +517,9 @@ The codebase separates concerns cleanly: `dorks.py` and `config.py` manage the c
 ├── tests/
 │   ├── test_dorks.py              # Tests for loading, filtering, query building, validation and LLM helper
 │   └── test_search.py             # Mocked HTML parsing, deduplication, enrichment, store tests and new analytics queries + tests for bulk_process(), is_noise_domain(), CSV output + new filter tests
-└── templates/index.html           # Earthy UI with blob cards, Tailwind + HTMX (now includes analytics tab with date-range/tech filters + live Chart.js JS)
+└── templates/
+    ├── index.html                 # Earthy UI with blob cards, Tailwind + HTMX (now includes analytics tab with date-range/tech filters + live Chart.js JS)
+    └── schedules.html             # New dedicated HTMX page for job CRUD with live status table
 ```
 
 ## 🧪 Testing
@@ -508,7 +528,7 @@ The codebase separates concerns cleanly: `dorks.py` and `config.py` manage the c
 pytest
 ```
 
-The suite (`tests/test_dorks.py`, `tests/test_search.py` and `tests/test_scheduler.py`) covers `load_dorks()`, category/tech filtering, `build_query()` term handling (including automatic quoting and preservation of advanced operators), `parse_results()` with mocked Google/Bing/Baidu/Yandex HTML, noise-domain removal, `detect_technologies()` signature matching (now exercised against the expanded 180+ signature set), the new `enrich_metadata()` / `enrich_discovery_results()` (with mocked HTTP responses), error cases, Pydantic validation and the new `DiscoveryStore` (in-memory mode, record_search, history and unique domains). New tests for `generate_dorks_for_tech()` (with mocked Ollama responses and fallback path) have been added as well as `test_get_dorks_for_documents()` and `test_build_query_with_advanced_operators()`. Store tests now exercise the scheduled_jobs table, add/delete and freshness queries. The analytics test (`test_tech_distribution()`) exercises `get_tech_distribution()` with multi-tech domains. New tests cover `bulk_process()`, `is_noise_domain()`, CSV writing and mocked multi-term execution. **New tests added for `calculate_relevance_score()`** verifying high scores for independent domains and low scores for big-brand domains. **New test added for date-range + tech filters on analytics queries.** The new `tests/test_scheduler.py` adds comprehensive integration tests for the `AlertScheduler` including job scheduling/persistence, fresh domain identification using the store, alert payload construction and delivery for webhook and email, cooldown enforcement, and explicit validation of the `AlertPayload` structure including all enriched `DiscoveryResult` fields. A new test verifies that the performance indexes on `domain` and `last_seen` are created. All CI tests now pass.
+The suite (`tests/test_dorks.py`, `tests/test_search.py` and `tests/test_scheduler.py`) covers `load_dorks()`, category/tech filtering, `build_query()` term handling (including automatic quoting and preservation of advanced operators), `parse_results()` with mocked Google/Bing/Baidu/Yandex HTML, noise-domain removal, `detect_technologies()` signature matching (now exercised against the expanded 180+ signature set), the new `enrich_metadata()` / `enrich_discovery_results()` (with mocked HTTP responses), error cases, Pydantic validation and the new `DiscoveryStore` (in-memory mode, record_search, history and unique domains). New tests for `generate_dorks_for_tech()` (with mocked Ollama responses and fallback path) have been added as well as `test_get_dorks_for_documents()` and `test_build_query_with_advanced_operators()`. Store tests now exercise the scheduled_jobs table, add/delete and freshness queries. The analytics test (`test_tech_distribution()`) exercises `get_tech_distribution()` with multi-tech domains. New tests cover `bulk_process()`, `is_noise_domain()`, CSV writing and mocked multi-term execution. **New tests added for `calculate_relevance_score()`** verifying high scores for independent domains and low scores for big-brand domains. **New test added for date-range + tech filters on analytics queries.** The new `tests/test_scheduler.py` adds comprehensive integration tests for the `AlertScheduler` including job scheduling/persistence, fresh domain identification using the store, alert payload construction and delivery for webhook and email, cooldown enforcement, and explicit validation of the `AlertPayload` structure including all enriched `DiscoveryResult` fields. A new test verifies that the performance indexes on `domain` and `last_seen` are created. All CI tests now pass. The new schedules UI is exercised via integration tests that verify partial HTML responses contain expected job rows and that HTMX attributes are present.
 
 ## 📍 Roadmap
 <!-- roadmap:start -->
@@ -533,6 +553,14 @@ The suite (`tests/test_dorks.py`, `tests/test_search.py` and `tests/test_schedul
 - [x] Optimize DiscoveryStore queries with indexes on domain and last_seen
 - [x] Add --verbose and --dry-run flags to CLI bulk subcommand with progress bars
 - [x] Improve browser extension with dark mode support and dork copy buttons
+- [x] Add HTMX web UI at /schedules for CRUD on AlertScheduler jobs with live status and last-run display
+- [ ] Implement per-engine result cache in DiscoveryStore (TTL 24h) to skip duplicate queries and speed up repeated scans
+- [ ] Add official Dockerfile + docker-compose.yml with volume for db and config for easy self-hosted deployment
+- [ ] Support Slack and Discord formatted webhook alerts with embedded domain list and relevance scores
+- [ ] Extend browser extension to Firefox with updated manifest and cross-browser popup styling
+- [ ] Add interactive CLI mode (dork-scout wizard) using questionary for guided category/tech/term selection
+- [ ] Add Chart.js histogram to analytics dashboard showing domain-age distribution with same live filter support
+- [ ] Write end-to-end tests in test_search.py for full bulk CLI pipeline including dry-run and CSV output verification
 
 > 🤖 This roadmap is worked through continuously — ideas and PRs welcome!
 <!-- roadmap:end -->

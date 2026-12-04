@@ -16,6 +16,8 @@ Endpoints:
 - GET /api/analytics — returns aggregated tech distribution used by the
   new analytics dashboard (pie/bar charts + table). Now supports
   optional date_from, date_to and tech query params for live filtering.
+- GET/POST/DELETE /api/schedules — CRUD for AlertScheduler jobs (used by
+  both the JSON API and the new HTMX UI at /schedules).
 
 All endpoints validate input, handle errors gracefully and respect rate limits.
 Search is intentionally limited in scope to keep responses under 4 seconds.
@@ -34,9 +36,10 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from .config import get_search_engines
 from .detector import detect_technologies, enrich_discovery_results
 from .dorks import build_query, generate_dorks_for_tech, get_dorks, list_all_techs, load_dorks
-from .models import Category, DiscoveryResult, AnalyticsSummary
+from .models import Category, DiscoveryResult, AnalyticsSummary, ScheduledJob, AlertConfig
 from .search import SearchClient
 from .store import DiscoveryStore
+from .scheduler import AlertScheduler
 
 router = APIRouter(tags=["api"], prefix="/api")
 
@@ -469,6 +472,63 @@ def get_analytics(
             "techs": tech_filter,
         },
     }
+
+
+@router.get("/schedules")
+def get_schedules(request: Request) -> Dict[str, Any]:
+    """Return all persisted scheduled jobs (used by both JSON API and HTMX UI)."""
+    store: Optional[DiscoveryStore] = getattr(request.app.state, "store", None)
+    if not store:
+        raise HTTPException(status_code=500, detail="Store not initialized")
+    jobs = store.get_scheduled_jobs()
+    return {"schedules": [j.model_dump(mode="json") for j in jobs]}
+
+
+@router.post("/schedules")
+def create_schedule(
+    request: Request, payload: Dict[str, Any] = Body(...)
+) -> Dict[str, Any]:
+    """Create a new scheduled monitoring job.
+
+    Persists to SQLite and registers with the AlertScheduler.
+    Accepts the same payload shown in the README curl example.
+    """
+    store: Optional[DiscoveryStore] = getattr(request.app.state, "store", None)
+    scheduler: Optional[AlertScheduler] = getattr(request.app.state, "scheduler", None)
+    if not store or not scheduler:
+        raise HTTPException(status_code=500, detail="Store or scheduler not initialized")
+
+    try:
+        alert_data = payload.get("alert", {})
+        alert = AlertConfig(
+            alert_type=alert_data.get("alert_type", "webhook"),
+            target=alert_data.get("target", ""),
+        )
+        job = ScheduledJob(
+            name=payload.get("name", ""),
+            tech=payload.get("tech", ""),
+            term=payload.get("term", ""),
+            interval_hours=int(payload.get("interval_hours", 24)),
+            alert=alert,
+        )
+        store.add_scheduled_job(job)
+        scheduler.add_monitoring_job(job)
+        return {"status": "created", "job": job.model_dump(mode="json")}
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.delete("/schedules/{job_id}")
+def delete_schedule(request: Request, job_id: str) -> Dict[str, Any]:
+    """Delete a scheduled job by ID from both the store and the scheduler."""
+    store: Optional[DiscoveryStore] = getattr(request.app.state, "store", None)
+    scheduler: Optional[AlertScheduler] = getattr(request.app.state, "scheduler", None)
+    if not store or not scheduler:
+        raise HTTPException(status_code=500, detail="Store or scheduler not initialized")
+
+    store.delete_scheduled_job(job_id)
+    scheduler.remove_job(job_id)
+    return {"status": "deleted", "job_id": job_id}
 
 
 __all__ = ["router"]
