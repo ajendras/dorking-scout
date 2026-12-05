@@ -1,107 +1,112 @@
-"""Pydantic models for Dork Scout.
+"""Pydantic models used throughout Dork Scout."""
 
-Defines the data structures for dork patterns, discovery results, stored
-entities, scheduled jobs, alerts and analytics. Used across the API, store,
-scheduler and tests.
-"""
-
-from datetime import datetime, timezone
+from datetime import datetime
 from typing import Any, Dict, List, Optional
-import uuid
 
-from pydantic import BaseModel, Field, ConfigDict
+from pydantic import BaseModel, Field
 
 
 class Category(BaseModel):
+    """Category metadata for UI."""
+
     id: str
     name: str
     icon: str
-    color: str
-    description: str
-
-    model_config = ConfigDict(from_attributes=True)
+    description: Optional[str] = None
 
 
 class DorkPattern(BaseModel):
-    signature: str
-    engine: str = "google"
+    """A single dork pattern/signature with engine and category.
+
+    Field 'signature' is the canonical name (supports advanced operators
+    such as filetype:, intitle:). 'pattern' is supported as an alias for
+    backward compatibility with tests, dorks.json and existing code.
+    """
+
+    signature: str = Field(
+        ...,
+        alias="pattern",
+        description="Dork signature (accepts 'pattern' alias for compat)",
+    )
+    engine: str = Field(default="google", description="Target search engine")
+    category: str = Field(default="platforms", description="Dork category")
+
+    @property
+    def pattern(self) -> str:
+        """Backward-compatibility property so .pattern still works everywhere."""
+        return self.signature
+
+    def __str__(self) -> str:
+        return f"{self.engine}:{self.signature[:50]}..."
 
 
 class DiscoveryResult(BaseModel):
+    """Enriched discovery result with tech and metadata."""
+
     domain: str
     tech: List[str] = Field(default_factory=list)
-    url: Optional[str] = None
-    detected_at: str
+    url: str
     title: Optional[str] = None
+    detected_at: str
     domain_age_days: Optional[int] = None
     creation_date: Optional[str] = None
     ssl_issuer: Optional[str] = None
     ssl_valid_from: Optional[str] = None
     ssl_valid_to: Optional[str] = None
-    relevance_score: Optional[float] = Field(None, ge=0, le=100)
-
-    model_config = ConfigDict(from_attributes=True)
+    relevance_score: float = Field(default=50.0)
 
 
 class SearchHistory(BaseModel):
-    id: Optional[int] = None
+    """Record of a search for history."""
+
     query: str
     results_count: int
-    timestamp: str = Field(
-        default_factory=lambda: datetime.now(timezone.utc).isoformat()
-    )
+    timestamp: datetime = Field(default_factory=datetime.now)
     category: Optional[str] = None
     tech: Optional[str] = None
     term: Optional[str] = None
-    engine: Optional[str] = "multi"
 
 
 class StoredDomain(BaseModel):
+    """Persisted domain with history."""
+
     domain: str
-    tech: List[str]
-    first_seen: str
-    last_seen: str
+    tech: List[str] = Field(default_factory=list)
+    first_seen: datetime
+    last_seen: datetime
     seen_count: int = 1
-    relevance_score: Optional[float] = None
+    relevance_score: float = 50.0
 
 
 class AlertConfig(BaseModel):
-    alert_type: str = Field(..., pattern="^(email|webhook)$")
+    """Configuration for alerts."""
+
+    alert_type: str = "webhook"
     target: str
 
 
 class ScheduledJob(BaseModel):
-    id: str = Field(default_factory=lambda: str(uuid.uuid4()))
+    """Scheduled monitoring job."""
+
+    id: Optional[str] = None
     name: str
     tech: str
-    term: str
-    interval_hours: int = Field(6, gt=0)
+    term: str = ""
+    interval_hours: int = 24
     alert: AlertConfig
     last_run: Optional[datetime] = None
     last_alerted: Optional[datetime] = None
-
-    model_config = ConfigDict(from_attributes=True)
-
-
-class AlertPayload(BaseModel):
-    """Standardized payload for scheduler alerts (email and webhook)."""
-
-    job_id: str
-    job_name: str
-    tech: str
-    term: str
-    timestamp: str
-    new_domains_count: int
-    domains: List[str]
-    results: List[Dict[str, Any]]
-    message: str
+    status: str = "active"
 
 
 class AnalyticsSummary(BaseModel):
+    """Summary for analytics dashboard."""
+
     total_domains: int
     tech_distribution: Dict[str, int]
     top_techs: List[Dict[str, Any]]
     last_updated: str
-    applied_filters: Dict[str, Any]
+    applied_filters: Dict[str, Any] = Field(default_factory=dict)
 
-    model_config = ConfigDict(from_attributes=True)
+
+ScheduledJob.model_rebuild()
