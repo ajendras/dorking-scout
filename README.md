@@ -151,6 +151,22 @@ This enables deduplication across sessions, future analytics and scheduled alert
 
 ## 📦 Installation
 
+### Docker (recommended for self-hosting)
+
+```bash
+git clone https://github.com/ajendras/dorking-scout.git
+cd dorkscout
+mkdir -p data config
+docker compose up --build -d
+```
+
+The UI and API will be available at http://localhost:8000.  
+- `./data/dorkscout.db` persists the SQLite store (history, domains, scheduled jobs, query cache).  
+- `./config/` lets you drop a custom `dorks.json` (deep-merged with built-in defaults) or `noise_domains.txt`.  
+Stop with `docker compose down`; data survives. Scale or run behind a reverse proxy as needed.
+
+### From source
+
 Requires Python 3.9+ and no external services.
 
 ```bash
@@ -463,6 +479,8 @@ Key highlights retained from the previous table:
 - `build_query()`, `enrich_discovery_results()`, and the new `bulk` CLI
 - The new per-engine cache lives in `DiscoveryStore` (TTL controlled by internal 24-hour constant; can be tuned via SQLite pruning logic).
 
+When using Docker the `docker-compose.yml` already sets the three most important paths; you only need to edit them if you want a different layout inside the container.
+
 ## 🧩 Architecture
 
 ```mermaid
@@ -499,9 +517,13 @@ The codebase separates concerns cleanly: `dorks.py` and `config.py` manage the c
 
 ```text
 .
+├── Dockerfile                     # Official container build (Python 3.11-slim, uvicorn + scheduler)
+├── docker-compose.yml             # Volumes for ./data (db) and ./config (dorks.json, noise list)
 ├── pyproject.toml                 # Metadata, dependencies, console_scripts entry 'dork-scout'
 ├── CONFIG.md                      # Complete configuration reference (env vars, dorks.json, advanced options)
 ├── dorks.json                     # Optional override (merged with DEFAULT_DORK_DB)
+├── data/                          # (created by docker compose) persisted SQLite DB
+├── config/                        # (created by user) custom dorks.json / noise_domains.txt
 ├── extension/                     # Companion browser extension (Manifest V3)
 │   ├── manifest.json
 │   ├── popup.html
@@ -563,7 +585,7 @@ The suite (`tests/test_dorks.py`, `tests/test_search.py` and `tests/test_schedul
 - [x] Improve browser extension with dark mode support and dork copy buttons
 - [x] Add HTMX web UI at /schedules for CRUD on AlertScheduler jobs with live status and last-run display
 - [x] Implement per-engine result cache in DiscoveryStore (TTL 24h) to skip duplicate queries and speed up repeated scans
-- [ ] Add official Dockerfile + docker-compose.yml with volume for db and config for easy self-hosted deployment
+- [x] Add official Dockerfile + docker-compose.yml with volume for db and config for easy self-hosted deployment
 - [ ] Support Slack and Discord formatted webhook alerts with embedded domain list and relevance scores
 - [ ] Extend browser extension to Firefox with updated manifest and cross-browser popup styling
 - [ ] Add interactive CLI mode (dork-scout wizard) using questionary for guided category/tech/term selection
