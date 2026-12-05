@@ -100,6 +100,13 @@ ALERT_CONFIG: Dict[str, Any] = {
     "webhook": {"timeout": 10.0},
 }
 
+BACKOFF_CONFIG: Dict[str, Any] = {
+    "base_delay": float(os.getenv("BACKOFF_BASE_DELAY", "2.0")),
+    "max_delay": float(os.getenv("BACKOFF_MAX_DELAY", "30.0")),
+    "factor": 2,
+    "jitter": True,
+}
+
 BIG_BRAND_KEYWORDS: Set[str] = {
     "amazon",
     "etsy",
@@ -133,3 +140,17 @@ def get_search_engines() -> List[str]:
 
 def get_db_path() -> Path:
     return DB_PATH
+
+
+def get_big_brand_keywords() -> Set[str]:
+    """Return set of big-brand keywords used to penalize noisy/marketplace
+    domains in relevance scoring.
+    """
+    return BIG_BRAND_KEYWORDS
+
+
+def get_backoff_config() -> Dict[str, Any]:
+    """Return exponential backoff + jitter configuration used by
+    SearchClient.rate limiting (and any HTTP enrichment calls).
+    """
+    return BACKOFF_CONFIG
