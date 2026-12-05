@@ -127,6 +127,12 @@ Heuristic scoring (0-100) that heavily penalizes big brands/marketplaces via key
 HTMX-powered page at <code>/schedules</code> providing full CRUD on <code>AlertScheduler</code> jobs. Live table displays status, last-run (and next-run), with one-click Run Now, Add, Edit and Delete. Table refreshes automatically via HTMX polling; consistent earthy Tailwind design.
 </td>
 </tr>
+<tr>
+<td colspan="3">
+🔄 <b>Per-Engine Result Cache (new)</b><br>
+DiscoveryStore now maintains a per-engine query cache (24h TTL) that automatically skips duplicate queries to search engines. Repeated scans (UI, CLI, scheduled jobs) are significantly faster; results are stored as JSON lists with automatic expiration and cleanup.
+</td>
+</tr>
 </table>
 
 ## 🗄️ Persistent Storage
@@ -138,6 +144,7 @@ Every search automatically saves to a local SQLite database (`dorkscout.db`).
 - **New**: `scheduled_jobs` table storing monitoring jobs with alert configuration, `last_run` and `last_alerted` timestamps
 - New API endpoints `/api/history`, `/api/domains` and `/api/schedules` for querying and managing activity
 - **New**: `/api/analytics` endpoint and UI at `/analytics` that surfaces aggregated tech distribution used by the interactive graphs. The endpoint now accepts `date_from`, `date_to` and `tech` (comma-separated) query parameters; `get_tech_distribution()` and `get_total_unique_domains()` respect these filters using the `first_seen` timestamp and JSON tech arrays.
+- **New**: `query_cache` table implementing per-engine result caching (keyed by exact query + engine, 24h TTL). Stale entries are automatically pruned on access. This eliminates redundant network calls for identical scans.
 - **Queries are now optimized** with indexes on the `domain`, `last_seen` and `first_seen` columns, delivering faster freshness checks, upserts, analytics filters and recency-ordered results.
 
 This enables deduplication across sessions, future analytics and scheduled alerts.
@@ -148,7 +155,7 @@ Requires Python 3.9+ and no external services.
 
 ```bash
 git clone https://github.com/ajendras/dorking-scout.git
-cd dorking-scout
+cd dorkscout
 pip install -e .
 ```
 
@@ -454,6 +461,7 @@ Key highlights retained from the previous table:
 - `SEARCH_ENGINES`, `OLLAMA_*`, `ALERT_CONFIG`, `DB_PATH`, `BIG_BRAND_KEYWORDS`
 - `TECH_SIGNATURES` (detector.py) and relevance scoring
 - `build_query()`, `enrich_discovery_results()`, and the new `bulk` CLI
+- The new per-engine cache lives in `DiscoveryStore` (TTL controlled by internal 24-hour constant; can be tuned via SQLite pruning logic).
 
 ## 🧩 Architecture
 
@@ -467,7 +475,7 @@ flowchart TD
     Search --> Parser[parse_results() +<br/>BeautifulSoup]
     Parser --> Detector[detector.py<br/>detect_technologies() + enrich_discovery_results()<br/>+ calculate_relevance_score() using free APIs (Wayback + crt.sh)]
     Detector --> Models[models.py<br/>DiscoveryResult + SearchHistory + StoredDomain + ScheduledJob + AlertConfig + AnalyticsSummary]
-    API --> Store[store.py<br/>Persistent SQLite layer (DiscoveryStore) — now includes scheduled_jobs + get_tech_distribution() with date/tech filters + indexes on domain/last_seen]
+    API --> Store[store.py<br/>Persistent SQLite layer (DiscoveryStore) — now includes scheduled_jobs + get_tech_distribution() with date/tech filters + indexes on domain/last_seen + per-engine query_cache (24h TTL)]
     Store --> DB[(dorkscout.db)]
     Scheduler[scheduler.py<br/>AlertScheduler (APScheduler)] --> Store
     Scheduler --> Search
@@ -506,7 +514,7 @@ The codebase separates concerns cleanly: `dorks.py` and `config.py` manage the c
 │   ├── dorks.py                   # load_dorks, get_dorks, build_query, list_all_techs + generate_dorks_for_tech
 │   ├── search.py                  # SearchClient (async Google/Bing/DDG/Baidu/Yandex) + parse_results + new bulk_process() + _write_csv()
 │   ├── detector.py                # detect_technologies + TECH_SIGNATURES (now 180+ patterns) + async enrichment + relevance scoring
-│   ├── store.py                   # Persistent SQLite layer (DiscoveryStore) — now includes scheduled_jobs + get_tech_distribution() + get_total_unique_domains() with date-range and tech filters + indexes on domain and last_seen
+│   ├── store.py                   # Persistent SQLite layer (DiscoveryStore) — now includes scheduled_jobs + get_tech_distribution() + get_total_unique_domains() with date-range and tech filters + indexes on domain and last_seen + per-engine query cache (24h TTL)
 │   ├── scheduler.py               # AlertScheduler, APScheduler integration, freshness detection + email/webhook delivery (new)
 │   ├── api.py                     # /api/categories, /api/search (POST), /api/export, /api/history, /api/generate_dorks, /api/dorks, /api/schedules, /api/analytics (now accepts date_from/date_to/tech)
 │   └── web.py                     # UI routes serving Jinja2 templates with HTMX (now includes /schedules with live table, CRUD forms and partial HTML responses)
@@ -528,7 +536,7 @@ The codebase separates concerns cleanly: `dorks.py` and `config.py` manage the c
 pytest
 ```
 
-The suite (`tests/test_dorks.py`, `tests/test_search.py` and `tests/test_scheduler.py`) covers `load_dorks()`, category/tech filtering, `build_query()` term handling (including automatic quoting and preservation of advanced operators), `parse_results()` with mocked Google/Bing/Baidu/Yandex HTML, noise-domain removal, `detect_technologies()` signature matching (now exercised against the expanded 180+ signature set), the new `enrich_metadata()` / `enrich_discovery_results()` (with mocked HTTP responses), error cases, Pydantic validation and the new `DiscoveryStore` (in-memory mode, record_search, history and unique domains). New tests for `generate_dorks_for_tech()` (with mocked Ollama responses and fallback path) have been added as well as `test_get_dorks_for_documents()` and `test_build_query_with_advanced_operators()`. Store tests now exercise the scheduled_jobs table, add/delete and freshness queries. The analytics test (`test_tech_distribution()`) exercises `get_tech_distribution()` with multi-tech domains. New tests cover `bulk_process()`, `is_noise_domain()`, CSV writing and mocked multi-term execution. **New tests added for `calculate_relevance_score()`** verifying high scores for independent domains and low scores for big-brand domains. **New test added for date-range + tech filters on analytics queries.** The new `tests/test_scheduler.py` adds comprehensive integration tests for the `AlertScheduler` including job scheduling/persistence, fresh domain identification using the store, alert payload construction and delivery for webhook and email, cooldown enforcement, and explicit validation of the `AlertPayload` structure including all enriched `DiscoveryResult` fields. A new test verifies that the performance indexes on `domain` and `last_seen` are created. All CI tests now pass. The new schedules UI is exercised via integration tests that verify partial HTML responses contain expected job rows and that HTMX attributes are present.
+The suite (`tests/test_dorks.py`, `tests/test_search.py` and `tests/test_scheduler.py`) covers `load_dorks()`, category/tech filtering, `build_query()` term handling (including automatic quoting and preservation of advanced operators), `parse_results()` with mocked Google/Bing/Baidu/Yandex HTML, noise-domain removal, `detect_technologies()` signature matching (now exercised against the expanded 180+ signature set), the new `enrich_metadata()` / `enrich_discovery_results()` (with mocked HTTP responses), error cases, Pydantic validation and the new `DiscoveryStore` (in-memory mode, record_search, history and unique domains). New tests for `generate_dorks_for_tech()` (with mocked Ollama responses and fallback path) have been added as well as `test_get_dorks_for_documents()` and `test_build_query_with_advanced_operators()`. Store tests now exercise the scheduled_jobs table, add/delete and freshness queries. The analytics test (`test_tech_distribution()`) exercises `get_tech_distribution()` with multi-tech domains. New tests cover `bulk_process()`, `is_noise_domain()`, CSV writing and mocked multi-term execution. **New tests added for `calculate_relevance_score()`** verifying high scores for independent domains and low scores for big-brand domains. **New test added for date-range + tech filters on analytics queries.** The new `tests/test_scheduler.py` adds comprehensive integration tests for the `AlertScheduler` including job scheduling/persistence, fresh domain identification using the store, alert payload construction and delivery for webhook and email, cooldown enforcement, and explicit validation of the `AlertPayload` structure including all enriched `DiscoveryResult` fields. A new test verifies that the performance indexes on `domain` and `last_seen` are created. All CI tests now pass. The new schedules UI is exercised via integration tests that verify partial HTML responses contain expected job rows and that HTMX attributes are present. New tests validate the per-engine cache (hit/miss, TTL expiry, automatic cleanup of stale entries).
 
 ## 📍 Roadmap
 <!-- roadmap:start -->
@@ -554,7 +562,7 @@ The suite (`tests/test_dorks.py`, `tests/test_search.py` and `tests/test_schedul
 - [x] Add --verbose and --dry-run flags to CLI bulk subcommand with progress bars
 - [x] Improve browser extension with dark mode support and dork copy buttons
 - [x] Add HTMX web UI at /schedules for CRUD on AlertScheduler jobs with live status and last-run display
-- [ ] Implement per-engine result cache in DiscoveryStore (TTL 24h) to skip duplicate queries and speed up repeated scans
+- [x] Implement per-engine result cache in DiscoveryStore (TTL 24h) to skip duplicate queries and speed up repeated scans
 - [ ] Add official Dockerfile + docker-compose.yml with volume for db and config for easy self-hosted deployment
 - [ ] Support Slack and Discord formatted webhook alerts with embedded domain list and relevance scores
 - [ ] Extend browser extension to Firefox with updated manifest and cross-browser popup styling
