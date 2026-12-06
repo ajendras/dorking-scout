@@ -48,11 +48,22 @@ DEFAULT_DORK_DB: Dict[str, Any] = {
             "icon": "📄",
             "description": "Advanced operators for PDFs, contracts, resumes",
         },
+        "niches": {
+            "id": "niches",
+            "name": "Product Niches",
+            "icon": "🛍",
+            "description": "Specialized product categories and verticals",
+        },
     },
     "tech_to_category": {
         "Shopify": "platforms",
         "Stripe": "payment_gateways",
         "AcmeCMS": "platforms",
+        "PayPal": "payment_gateways",
+        "WooCommerce": "platforms",
+        "BigCommerce": "platforms",
+        "Books": "niches",
+        "Shoes": "niches",
     },
     "dorks": {
         "Shopify": [
@@ -79,6 +90,46 @@ DEFAULT_DORK_DB: Dict[str, Any] = {
                 "pattern": '"AcmeCMS" OR "powered by AcmeCMS"',
                 "engine": "google",
                 "category": "platforms",
+            },
+        ],
+        "PayPal": [
+            {
+                "pattern": '"powered by paypal" OR "paypal checkout"',
+                "engine": "google",
+                "category": "payment_gateways",
+            },
+            {
+                "pattern": 'intitle:"paypal" filetype:pdf',
+                "engine": "google",
+                "category": "payment_gateways",
+            },
+        ],
+        "WooCommerce": [
+            {
+                "pattern": '"powered by woocommerce" OR "woocommerce"',
+                "engine": "google",
+                "category": "platforms",
+            },
+        ],
+        "BigCommerce": [
+            {
+                "pattern": '"powered by bigcommerce" OR ".bigcommerce.com"',
+                "engine": "google",
+                "category": "platforms",
+            },
+        ],
+        "Books": [
+            {
+                "pattern": 'intitle:"bookshop" OR "online books"',
+                "engine": "google",
+                "category": "niches",
+            },
+        ],
+        "Shoes": [
+            {
+                "pattern": '"running shoes" OR "sneaker store" -site:amazon.com',
+                "engine": "google",
+                "category": "niches",
             },
         ],
     },
