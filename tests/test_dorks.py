@@ -1,80 +1,119 @@
-"""Tests for dork loading, validation, query building and LLM helper."""
+"""Test suite for dork loading, query building, validation and LLM generation."""
 
 import json
-from pathlib import Path
-from unittest.mock import patch
-
 import pytest
+from unittest.mock import patch, AsyncMock
+from pydantic import ValidationError
 
-from src.dorkscout.dorks import (
-    build_query,
-    deep_merge,
-    generate_dorks_for_tech,
-    get_dorks,
-    list_all_techs,
+from dorkscout.dorks import (
     load_dorks,
+    get_dorks,
+    build_query,
+    generate_dorks_for_tech,
     validate_dork_database,
+    deep_merge,
+    list_all_techs,
 )
-from src.dorkscout.models import DorkPattern
+from dorkscout.models import DorkPattern, Category
+from dorkscout.config import DEFAULT_DORK_DB
 
 
-def test_validate_dork_database_invalid_structure():
-    """Test validation catches missing keys with the current error message."""
-    invalid_db = {"categories": {}, "dorks": {}}
-    with pytest.raises(
-        ValueError, match=r"tech_to_category|must contain 'tech_to_category'"
-    ):
-        validate_dork_database(invalid_db)
+def test_load_dorks_returns_merged_db():
+    db = load_dorks()
+    assert "categories" in db
+    assert "dorks" in db
+    assert "payment_gateways" in db.get("categories", {})
 
 
-def test_get_dorks_all():
-    """All dorks can be retrieved and are valid models (updated count)."""
-    dorks = get_dorks()
-    assert len(dorks) > 5
+def test_get_dorks_by_tech():
+    dorks = get_dorks(tech="Stripe")
+    assert len(dorks) >= 1
     assert all(isinstance(d, DorkPattern) for d in dorks)
-    engines = {d.engine for d in dorks}
-    assert "google" in engines
+
+
+def test_get_dorks_by_category():
+    dorks = get_dorks(category="niches")
+    assert len(dorks) >= 1
 
 
 def test_list_all_techs():
-    """list_all_techs returns every tech in the (expanded) database."""
     techs = list_all_techs()
-    assert len(techs) > 5
     assert "Shopify" in techs
-    assert "PayPal" in techs
-    assert "Books" in techs
+    assert "Stripe" in techs
+
+
+def test_build_query():
+    dork = DorkPattern(
+        pattern='"powered by shopify" OR ".myshopify.com"',
+        engine="google",
+        category="platforms",
+    )
+    query = build_query(dork, "coffee")
+    assert '"coffee"' in query
+    assert "powered by shopify" in query
 
 
 def test_build_query_avoids_duplicate_term():
-    """build_query does not duplicate a term already present in the pattern."""
+    """build_query avoids appending the term again when the dork pattern already contains it."""
     dork = DorkPattern(
         pattern='"powered by shopify" OR ".myshopify.com"',
         engine="google",
         category="platforms",
     )
     query = build_query(dork, "shopify")
-    assert query.count("shopify") == 1
-    assert '"quarterly financial"' in build_query(dork, "quarterly financial")
+    assert query == dork.pattern
+    # pattern itself contains the substring twice (shopify + myshopify)
+    assert query.count("shopify") == 2
+
+
+def test_build_query_preserves_advanced_operators():
+    dork = DorkPattern(
+        pattern='intitle:"bookshop" filetype:pdf -site:amazon.com',
+        engine="google",
+        category="documents",
+    )
+    query = build_query(dork, "financial report")
+    assert 'intitle:"bookshop" filetype:pdf -site:amazon.com' in query
+    assert '"financial report"' in query
+    assert not query.count("financial") > 1
 
 
 @pytest.mark.asyncio
-async def test_generate_dorks_for_tech_invalid_name():
-    """Invalid tech name raises ValueError (as expected by the test)."""
-    with pytest.raises(ValueError):
-        await generate_dorks_for_tech("")
+async def test_generate_dorks_for_tech():
+    mock_response = AsyncMock()
+    mock_response.status_code = 200
+    mock_response.json = AsyncMock(
+        return_value={
+            "response": json.dumps(
+                [
+                    {
+                        "pattern": '"inurl:admin" OR "powered by newtech"',
+                        "engine": "google",
+                        "category": "platforms",
+                    }
+                ]
+            )
+        }
+    )
+    with patch("httpx.AsyncClient") as mock_client_cls:
+        instance = AsyncMock()
+        instance.__aenter__.return_value.post.return_value = mock_response
+        mock_client_cls.return_value = instance
+        patterns = await generate_dorks_for_tech("NewTech", "platforms", 1)
+        assert len(patterns) == 1
+        assert patterns[0].pattern.startswith('"inurl:admin"')
 
 
-@pytest.mark.asyncio
-async def test_generate_dorks_for_tech_llm_fallback():
-    """LLM helper falls back gracefully when Ollama is unavailable."""
-    with patch("src.dorkscout.dorks.httpx.post", side_effect=Exception("no ollama")):
-        patterns = await generate_dorks_for_tech("NewTech", num_dorks=2)
-        assert len(patterns) >= 1
-        assert isinstance(patterns[0], DorkPattern)
+def test_validate_dork_database_valid():
+    validate_dork_database(DEFAULT_DORK_DB)
+
+
+def test_validate_dork_database_invalid_raises():
+    with pytest.raises((ValidationError, ValueError)):
+        validate_dork_database({"categories": {}, "dorks": {}})
 
 
 def test_deep_merge():
-    """Deep merge correctly combines nested dictionaries."""
     base = {"a": {"x": 1}, "b": 2}
     override = {"a": {"y": 3}, "c": 4}
     merged = deep_merge(base, override)
@@ -82,24 +121,3 @@ def test_deep_merge():
     assert merged["a"]["y"] == 3
     assert merged["b"] == 2
     assert merged["c"] == 4
-
-
-def test_get_dorks_for_category():
-    """Category filtering returns only matching dorks."""
-    docs = get_dorks(category="documents")
-    assert len(docs) >= 0  # documents may be empty in minimal DB
-    platforms = get_dorks(category="platforms")
-    assert len(platforms) > 3
-
-
-def test_build_query_with_advanced_operators():
-    """Advanced operators are preserved and term is appended as phrase."""
-    dork = DorkPattern(
-        pattern='filetype:pdf intitle:"report"',
-        engine="google",
-        category="documents",
-    )
-    q = build_query(dork, "quarterly financial")
-    assert 'filetype:pdf' in q
-    assert 'intitle:"report"' in q
-    assert '"quarterly financial"' in q

@@ -586,7 +586,7 @@ The suite (`tests/test_dorks.py`, `tests/test_search.py` and `tests/test_schedul
 - [x] Add HTMX web UI at /schedules for CRUD on AlertScheduler jobs with live status and last-run display
 - [x] Implement per-engine result cache in DiscoveryStore (TTL 24h) to skip duplicate queries and speed up repeated scans
 - [x] Add official Dockerfile + docker-compose.yml with volume for db and config for easy self-hosted deployment
-- [ ] Support Slack and Discord formatted webhook alerts with embedded domain list and relevance scores
+- [x] Support Slack and Discord formatted webhook alerts with embedded domain list and relevance scores
 - [ ] Extend browser extension to Firefox with updated manifest and cross-browser popup styling
 - [ ] Add interactive CLI mode (dork-scout wizard) using questionary for guided category/tech/term selection
 - [ ] Add Chart.js histogram to analytics dashboard showing domain-age distribution with same live filter support
