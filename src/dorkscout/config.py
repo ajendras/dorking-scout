@@ -57,26 +57,26 @@ DEFAULT_DORK_DB: Dict[str, Any] = {
     "dorks": {
         "Shopify": [
             {
-                "signature": '"powered by shopify" OR ".myshopify.com"',
+                "pattern": '"powered by shopify" OR ".myshopify.com"',
                 "engine": "google",
                 "category": "platforms",
             },
             {
-                "signature": 'filetype:pdf "shopify"',
+                "pattern": 'filetype:pdf "shopify"',
                 "engine": "google",
                 "category": "platforms",
             },
         ],
         "Stripe": [
             {
-                "signature": '"powered by stripe"',
+                "pattern": '"powered by stripe"',
                 "engine": "google",
                 "category": "payment_gateways",
             },
         ],
         "AcmeCMS": [
             {
-                "signature": '"AcmeCMS" OR "powered by AcmeCMS"',
+                "pattern": '"AcmeCMS" OR "powered by AcmeCMS"',
                 "engine": "google",
                 "category": "platforms",
             },

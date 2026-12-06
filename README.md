@@ -278,7 +278,7 @@ async def main():
     )
     for p in patterns:
         print(p)
-        # Example output: G:"inurl:newcms admin" OR "powered by newcms" ...
+        # Example output: pattern='"inurl:newcms admin" OR "powered by newcms"' ...
 
     # The patterns can be copied into dorks.json under a "NewCMS" key
     # and a tech_to_category entry to make them permanent.
@@ -457,7 +457,7 @@ The endpoint uses the same `get_dorks()` + `SearchClient` flow but limits detect
 Community PRs can extend the dork database by placing a `dorks.json` in the project root (or editing `DEFAULT_DORK_DB` in `config.py`). The loader now performs a **deep merge** (new techs/patterns are added; duplicate signatures are skipped) and the database is automatically validated on import by `validate_dork_database()`.
 
 The new `generate_dorks_for_tech()` helper can be used to bootstrap high-quality patterns for technologies that are not yet covered. Validation enforces:
-- Pydantic models for every `Category` and `DorkPattern`
+- Pydantic models for every `Category` and `DorkPattern` (the `pattern` field holds the dork string and supports advanced operators)
 - Valid engines (google|bing|duckduckgo|baidu|yandex)
 - Consistent `tech_to_category` mapping
 - Non-empty patterns and known categories
