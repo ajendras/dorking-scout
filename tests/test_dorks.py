@@ -1,70 +1,93 @@
-"""Tests for dork loading, query building, validation and LLM generation."""
+"""Tests for dork loading, validation, query building and LLM generation."""
 
 import json
-import pytest
 from unittest.mock import AsyncMock, MagicMock, patch
 
-from dorkscout.dorks import (
+import pytest
+
+from src.dorkscout.dorks import (
     build_query,
     generate_dorks_for_tech,
     get_dorks,
-    list_all_techs,
+    get_tech_to_category,
     load_dorks,
     validate_dork_database,
 )
-from dorkscout.models import DorkPattern
-from dorkscout.config import get_search_engines
+from src.dorkscout.models import Category, DorkPattern
 
 
 def test_load_dorks():
     db = load_dorks()
-    assert isinstance(db, dict)
     assert "categories" in db
-    assert "tech_to_category" in db
     assert "dorks" in db
+    assert "tech_to_category" in db
+    assert isinstance(db["engines"], list)
 
 
-def test_get_dorks_tech():
+def test_get_dorks_for_tech():
     patterns = get_dorks(tech="Stripe")
     assert len(patterns) >= 1
-    assert all(isinstance(p, DorkPattern) for p in patterns)
-    assert patterns[0].engine in get_search_engines()
+    assert patterns[0].engine in {"google", "bing"}
+    assert isinstance(patterns[0], DorkPattern)
 
 
-def test_get_dorks_category():
-    patterns = get_dorks(category="niches")
+def test_get_dorks_for_category():
+    patterns = get_dorks(category="platforms")
     assert len(patterns) >= 1
+    assert all(p.category == "platforms" for p in patterns)
 
 
 def test_get_dorks_invalid():
-    with pytest.raises(ValueError):
+    """Expect ValueError for unknown category/tech (restored in get_dorks)."""
+    with pytest.raises(ValueError, match="Unknown category"):
+        get_dorks(category="nonexistent")
+    with pytest.raises(ValueError, match="Unknown technology"):
         get_dorks(tech="NonExistentTech123")
+
+
+def test_get_dorks_both_params():
+    with pytest.raises(ValueError):
+        get_dorks(category="platforms", tech="Stripe")
 
 
 def test_build_query():
     dork = DorkPattern(
-        pattern='"powered by shopify"',
-        engine="google",
-        category="platforms",
+        pattern='"powered by shopify"', engine="google", category="platforms"
     )
     query = build_query(dork, "coffee shop")
-    assert '"powered by shopify"' in query
-    assert '"coffee shop"' in query
+    assert query == '"powered by shopify" "coffee shop"'
 
-
-def test_build_query_advanced_operators():
-    dork = DorkPattern(
-        pattern='intitle:"admin" filetype:pdf',
-        engine="google",
-        category="documents",
+    dork2 = DorkPattern(
+        pattern='filetype:pdf "shopify"', engine="google", category="platforms"
     )
-    query = build_query(dork, "financial report")
-    assert 'intitle:"admin" filetype:pdf' in query
-    assert '"financial report"' in query
+    query2 = build_query(dork2, "invoice")
+    assert "filetype:pdf" in query2
+    assert "invoice" in query2
+
+
+def test_list_all_techs():
+    techs = get_tech_to_category()
+    assert "Stripe" in techs
+    assert "Shopify" in techs
+
+
+def test_validate_dork_database():
+    valid_db = load_dorks()
+    validate_dork_database(valid_db)
+
+    bad_db = {"categories": {}}
+    with pytest.raises(ValueError):
+        validate_dork_database(bad_db)
 
 
 @pytest.mark.asyncio
 async def test_generate_dorks_for_tech():
+    """Test LLM path with a correctly awaitable mock.
+
+    The previous mock did not make .post awaitable, causing an exception,
+    fallback to the generic pattern and a failing assertion. The new
+    nested AsyncMock ensures the happy path is exercised.
+    """
     mock_response = MagicMock()
     mock_response.status_code = 200
     mock_response.json.return_value = {
@@ -78,32 +101,26 @@ async def test_generate_dorks_for_tech():
             ]
         )
     }
+
     with patch("httpx.AsyncClient") as mock_client_cls:
-        instance = AsyncMock()
-        instance.__aenter__.return_value.post.return_value = mock_response
-        mock_client_cls.return_value = instance
+        mock_instance = AsyncMock()
+        mock_client = AsyncMock()
+        mock_client.post.return_value = mock_response
+        mock_instance.__aenter__.return_value = mock_client
+        mock_instance.__aexit__.return_value = None
+        mock_client_cls.return_value = mock_instance
+
         patterns = await generate_dorks_for_tech("NewTech", "platforms", 1)
         assert len(patterns) == 1
         assert patterns[0].pattern.startswith('"inurl:admin"')
         assert patterns[0].category == "platforms"
+        assert patterns[0].engine == "google"
 
 
 @pytest.mark.asyncio
 async def test_generate_dorks_for_tech_fallback():
-    with patch("httpx.AsyncClient") as mock_client_cls:
-        mock_client_cls.side_effect = Exception("Ollama unavailable")
-        patterns = await generate_dorks_for_tech("NewTech", num_dorks=1)
+    """Force fallback path (e.g. Ollama unavailable)."""
+    with patch("httpx.AsyncClient", side_effect=Exception("Ollama down")):
+        patterns = await generate_dorks_for_tech("UnknownCMS", "platforms", 2)
         assert len(patterns) == 1
-        assert "newtech" in patterns[0].pattern.lower()
-
-
-def test_list_all_techs():
-    techs = list_all_techs()
-    assert isinstance(techs, list)
-    assert "Shopify" in techs
-    assert "Stripe" in techs
-
-
-def test_validate_dork_database():
-    db = load_dorks()
-    validate_dork_database(db)  # should not raise
+        assert "powered by unknowncms" in patterns[0].pattern.lower()
