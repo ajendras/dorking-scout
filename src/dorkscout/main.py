@@ -1,168 +1,266 @@
-"""CLI entrypoint and FastAPI app factory for Dork Scout.
+"""Main entrypoint for Dork Scout.
 
-Supports `serve` (default) for the web UI + API (with automatic scheduler start)
-and `bulk` for headless batch processing of terms with CSV export.
+Provides the FastAPI app factory, uvicorn runner, CLI commands including
+the new `wizard` interactive mode (powered by questionary) and the `bulk`
+subcommand.
 """
 
-import argparse
 import asyncio
 import sys
+import time
 from pathlib import Path
-from typing import List
+from typing import List, Optional
 
+import typer
 import uvicorn
-from fastapi import FastAPI
+from questionary import Style
 
-from .api import router as api_router
 from .config import get_db_path
-from .search import bulk_process
+from .dorks import (
+    build_query,
+    get_category_choices,
+    get_dorks,
+    get_tech_choices_for_category,
+    list_all_techs,
+)
+from .models import DiscoveryResult
 from .scheduler import AlertScheduler
+from .search import interactive_discover, write_csv
 from .store import DiscoveryStore
 from .web import router as web_router
+from .api import router as api_router
+
+cli = typer.Typer(
+    name="dork-scout",
+    help="Discover unique websites using curated search dorks.",
+    add_completion=False,
+)
 
 
-def create_app() -> FastAPI:
-    """FastAPI app factory. Wires routers, initialises the persistent store
-    and starts the background AlertScheduler on startup.
+def create_app() -> "FastAPI":  # type: ignore[name-defined]
+    """Create and configure the FastAPI application.
+
+    Initializes the persistent store and background scheduler.
     """
-    app = FastAPI(
+    from fastapi import FastAPI
+
+    fast_app = FastAPI(
         title="Dork Scout",
-        description="Discover unique websites by tech stack, payment gateway or product niche",
+        description="Curated dorks for tech, payments and niches",
         version="0.1.0",
     )
-
-    app.include_router(api_router)
-    app.include_router(web_router)
+    fast_app.include_router(api_router)
+    fast_app.include_router(web_router)
 
     store = DiscoveryStore(db_path=get_db_path())
-    app.state.store = store
+    fast_app.state.store = store
 
-    scheduler = AlertScheduler(store)
-    app.state.scheduler = scheduler
+    scheduler = AlertScheduler(store=store)
+    fast_app.state.scheduler = scheduler
 
-    @app.on_event("startup")
+    @fast_app.on_event("startup")
     async def on_startup() -> None:
         scheduler.start()
 
-    @app.on_event("shutdown")
-    async def on_shutdown() -> None:
-        scheduler.shutdown()
-
-    return app
+    return fast_app
 
 
-def _load_terms(path: Path) -> List[str]:
-    """Load terms from a text file, ignoring blank lines and # comments."""
-    if not path.exists():
-        print(f"Error: terms file '{path}' not found.")
-        sys.exit(1)
-    terms: List[str] = []
-    with open(path, encoding="utf-8") as f:
-        for raw_line in f:
-            line = raw_line.strip()
-            if line and not line.startswith("#"):
-                terms.append(line)
-    return terms
+@cli.command()
+def serve(
+    host: str = typer.Option("127.0.0.1", help="Host to bind"),
+    port: int = typer.Option(8000, help="Port to listen on"),
+    reload: bool = typer.Option(False, help="Enable auto-reload"),
+) -> None:
+    """Start the web server with UI and API."""
+    uvicorn.run(
+        "dorkscout.main:create_app",
+        host=host,
+        port=port,
+        reload=reload,
+        factory=True,
+    )
+
+
+@cli.command()
+def bulk(
+    tech: Optional[str] = typer.Option(None, "--tech", help="Specific technology"),
+    category: Optional[str] = typer.Option(
+        None, "--category", help="Broad category (niches, documents...)"
+    ),
+    terms: List[str] = typer.Option(
+        [], "--term", "-t", help="One or more search terms"
+    ),
+    terms_file: Optional[Path] = typer.Option(
+        None, "--terms-file", help="File containing one term per line"
+    ),
+    output: Path = typer.Option(
+        "results.csv", "--output", "-o", help="Output CSV filename"
+    ),
+    limit: int = typer.Option(30, "--limit", help="Max results per term"),
+    verbose: bool = typer.Option(False, "--verbose", "-v", help="Verbose output"),
+    dry_run: bool = typer.Option(False, "--dry-run", help="Preview only"),
+) -> None:
+    """Process multiple terms in bulk and export to CSV (headless)."""
+    from .search import bulk_process
+
+    if not tech and not category:
+        typer.echo("Error: --tech or --category is required.")
+        raise typer.Exit(1)
+
+    if terms_file:
+        with open(terms_file, encoding="utf-8") as f:
+            file_terms = [
+                line.strip()
+                for line in f
+                if line.strip() and not line.strip().startswith("#")
+            ]
+        terms.extend(file_terms)
+
+    if not terms:
+        terms = [""]
+
+    asyncio.run(
+        bulk_process(
+            tech=tech,
+            category=category,
+            terms=terms,
+            output_path=output,
+            limit=limit,
+            verbose=verbose,
+            dry_run=dry_run,
+        )
+    )
+    typer.echo(f"Done. Results written to {output}")
+
+
+@cli.command()
+def wizard() -> None:
+    """Interactive CLI wizard for guided category, tech and term selection.
+
+    Uses questionary for beautiful prompts, runs the full search pipeline
+    and offers CSV export.
+    """
+    try:
+        import questionary
+    except ImportError:
+        typer.echo(
+            "questionary is required for the wizard mode.\n"
+            "Install with: pip install questionary"
+        )
+        raise typer.Exit(1) from None
+
+    custom_style = Style(
+        [
+            ("qmark", "fg:ansigreen bold"),
+            ("question", "bold"),
+            ("answer", "fg:ansiblue bold"),
+            ("pointer", "fg:ansired bold"),
+        ]
+    )
+
+    typer.echo("\n🚀 Welcome to the Dork Scout Wizard!\n")
+
+    categories = get_category_choices()
+    category = questionary.select(
+        "Choose a category:",
+        choices=categories,
+        style=custom_style,
+    ).ask()
+
+    if not category:
+        typer.echo("No category selected. Goodbye.")
+        return
+
+    tech: Optional[str] = None
+    term: str = ""
+    tech_choices = get_tech_choices_for_category(category)
+
+    if tech_choices and category in ("payment_gateways", "platforms"):
+        tech_choice = questionary.select(
+            "Select a technology:",
+            choices=tech_choices + ["Custom / Other"],
+            style=custom_style,
+        ).ask()
+        if tech_choice == "Custom / Other":
+            tech = questionary.text(
+                "Enter custom technology name:", style=custom_style
+            ).ask()
+        else:
+            tech = tech_choice
+        term = (
+            questionary.text(
+                "Additional search term or niche (optional):",
+                default="",
+                style=custom_style,
+            ).ask()
+            or ""
+        )
+    else:
+        term = questionary.text(
+            "Enter the search term or product niche:", style=custom_style
+        ).ask()
+        if not term:
+            typer.echo("Term is required for this category.")
+            return
+        if questionary.confirm(
+            "Filter by a specific technology?", style=custom_style
+        ).ask():
+            all_techs = list_all_techs()
+            selected_tech = questionary.select(
+                "Select technology:",
+                choices=all_techs + ["None"],
+                style=custom_style,
+            ).ask()
+            if selected_tech != "None":
+                tech = selected_tech
+
+    typer.echo(
+        f"\n🔎 Searching for category={category} | tech={tech or 'any'} | term='{term}' ...\n"
+    )
+
+    results: List[DiscoveryResult] = asyncio.run(
+        interactive_discover(
+            category=category,
+            tech=tech,
+            term=term,
+            limit=25,
+        )
+    )
+
+    if not results:
+        typer.echo("No results found.")
+        return
+
+    typer.echo(f"✅ Found {len(results)} relevant domains (showing top 15):\n")
+    for i, r in enumerate(results[:15], 1):
+        tech_str = ";".join(getattr(r, "tech", [])) if getattr(r, "tech", []) else "N/A"
+        score = getattr(r, "relevance_score", "N/A")
+        typer.echo(f"{i:2}. {r.domain:35}  tech: {tech_str:20} score: {score}")
+
+    if questionary.confirm(
+        "Would you like to export these results to CSV?", style=custom_style
+    ).ask():
+        default_name = (
+            f"dorkscout_{category or tech or 'results'}_{int(time.time())}.csv"
+        )
+        filename = questionary.text(
+            "Enter filename for CSV:",
+            default=default_name,
+            style=custom_style,
+        ).ask()
+        write_csv(results, Path(filename))
+        typer.echo(f"Results saved to {filename}")
+
+    typer.echo("\n🎉 Happy scouting! Use --help for other commands.")
 
 
 def run() -> None:
-    """CLI entry point. Dispatches to web server or bulk processor."""
-    parser = argparse.ArgumentParser(
-        description="Dork Scout — discover sites via curated dorks"
-    )
-    subparsers = parser.add_subparsers(dest="subcommand", help="Available commands")
-
-    # serve subcommand
-    serve_p = subparsers.add_parser(
-        "serve", help="Start the web UI and API server (default)"
-    )
-    serve_p.add_argument("--host", default="127.0.0.1", help="Bind address")
-    serve_p.add_argument("--port", type=int, default=8000, help="Port to listen on")
-
-    # bulk subcommand
-    bulk_p = subparsers.add_parser(
-        "bulk",
-        help="Batch process terms from file or CLI, run searches, enrich and export CSV",
-    )
-    bulk_p.add_argument(
-        "--tech",
-        help="Specific technology (e.g. Stripe, Shopify)",
-    )
-    bulk_p.add_argument(
-        "--category",
-        help="Broad category (e.g. niches, documents, platforms)",
-    )
-    bulk_p.add_argument(
-        "--term",
-        action="append",
-        dest="terms",
-        help="One or more search terms (repeatable)",
-    )
-    bulk_p.add_argument(
-        "--terms-file",
-        type=Path,
-        help="Text file with one term per line (# comments supported)",
-    )
-    bulk_p.add_argument(
-        "--output",
-        "-o",
-        type=Path,
-        default=Path("dorkscout_results.csv"),
-        help="Path for output CSV",
-    )
-    bulk_p.add_argument(
-        "--limit",
-        type=int,
-        default=50,
-        help="Maximum total results to return",
-    )
-    bulk_p.add_argument(
-        "-v",
-        "--verbose",
-        action="store_true",
-        help="Enable verbose logging and tqdm progress bars",
-    )
-    bulk_p.add_argument(
-        "--dry-run",
-        action="store_true",
-        help="Print planned queries and summary without network I/O or file writes",
-    )
-
-    args = parser.parse_args()
-
-    if not args.subcommand:
-        # default to serve when no subcommand given
-        args.subcommand = "serve"
-
-    if args.subcommand == "serve":
-        app = create_app()
-        uvicorn.run(
-            app,
-            host=args.host,
-            port=args.port,
-            log_level="info",
-            access_log=True,
-        )
-    elif args.subcommand == "bulk":
-        if not args.tech and not args.category:
-            parser.error("bulk requires --tech or --category")
-        terms: List[str] = args.terms or []
-        if args.terms_file:
-            terms.extend(_load_terms(args.terms_file))
-        if not terms:
-            parser.error("No terms supplied — use --term or --terms-file")
-
-        asyncio.run(
-            bulk_process(
-                tech=args.tech,
-                category=args.category,
-                terms=terms,
-                output=args.output,
-                limit=args.limit,
-                verbose=args.verbose,
-                dry_run=args.dry_run,
-            )
-        )
+    """CLI entry point."""
+    if len(sys.argv) == 1:
+        # default to wizard when no arguments (interactive first experience)
+        wizard()
+    else:
+        cli()
 
 
 if __name__ == "__main__":
