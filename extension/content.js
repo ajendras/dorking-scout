@@ -1,60 +1,50 @@
-/**
- * Dork Scout Content Script
- * Runs lightweight detection on every page and updates the extension badge.
- * Detection signatures are kept in sync with popup.js and the Python backend.
- */
+const browserAPI = typeof browser !== "undefined" ? browser : chrome;
 
-const SIGNATURES = {
-    "Stripe": [/stripe\.com|checkout\.stripe/i, /Powered by Stripe/i],
-    "PayPal": [/paypal\.com|paypalobjects/i, /PayPal/i],
-    "Square": [/square(up)?\.com/i, /Powered by Square/i],
-    "Shopify": [/\.myshopify\.com|shopify/i, /Powered by Shopify/i],
-    "WooCommerce": [/woocommerce|wc-/i],
-    "WordPress": [/wp-(content|includes|json)/i, /Powered by WordPress/i],
-    "React": [/react/i],
-    "Cloudflare": [/cloudflare|cf-ray/i]
+const TECH_SIGNATURES = {
+  "Stripe": [/stripe\.com|checkout\.stripe|Powered by Stripe|StripeCheckout/i],
+  "PayPal": [/paypal\.com|paypalobjects|PayPal\.Checkout|paypal-express/i],
+  "Square": [/squareup\.com|square\.com|Powered by Square/i],
+  "Shopify": [/powered by shopify|myshopify\.com|cdn\.shopify\.com|Shopify\.Checkout|shopify-theme/i],
+  "WooCommerce": [/woocommerce|wc-.*\.js|woocommerce-|Powered by WooCommerce/i],
+  "WordPress": [/wp-content|wp-includes|wordpress|Powered by WordPress/i],
+  "React": [/react\.js|react-dom|react-/i],
+  "Braintree": [/braintree|braintreepayments/i],
+  "PrestaShop": [/prestashop|PrestaShop/i],
+  "Cloudflare": [/cloudflare|cf-ray|__cfduid/i],
+  "Laravel": [/laravel|laravel-mix/i],
+  "Magento": [/magento|mage-/i],
+  "Drupal": [/drupal/i],
+  "Books": [/bookshop|online bookstore|book shop/i],
+  "Shoes": [/running shoes|sneakers|footwear|sneaker store/i]
 };
 
 function detectTechnologies() {
-    const html = document.documentElement.outerHTML || document.body.innerHTML;
-    const found = new Set();
-    
-    Object.keys(SIGNATURES).forEach(tech => {
-        for (const regex of SIGNATURES[tech]) {
-            if (regex.test(html)) {
-                found.add(tech);
-                break;
-            }
-        }
-    });
-    
-    return Array.from(found);
+  let html = '';
+  try {
+    html = document.documentElement.outerHTML || document.body.innerHTML || '';
+  } catch (e) {
+    html = document.body ? document.body.innerHTML : '';
+  }
+  if (!html) return [];
+  const detected = new Set();
+  const lower = html.toLowerCase();
+  for (const [tech, patterns] of Object.entries(TECH_SIGNATURES)) {
+    for (const regex of patterns) {
+      if (regex.test(lower)) {
+        detected.add(tech);
+        break;
+      }
+    }
+  }
+  return Array.from(detected);
 }
 
-function updateBadge(detected) {
-    const count = detected.length;
-    if (count > 0) {
-        chrome.runtime.sendMessage({
-            action: "updateBadge",
-            count: count.toString(),
-            color: "#6f8a5e"
-        });
-    }
-}
-
-// Run detection when the page finishes loading
-window.addEventListener('load', () => {
-    const detected = detectTechnologies();
-    if (detected.length > 0) {
-        updateBadge(detected);
-    }
+browserAPI.runtime.onMessage.addListener((request, sender, sendResponse) => {
+  if (request.action === "getDetectedTech") {
+    const techs = detectTechnologies();
+    sendResponse({ success: true, techs: techs });
+    return true;
+  }
 });
 
-// Also allow manual refresh from popup
-chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
-    if (message.action === "runDetection") {
-        const detected = detectTechnologies();
-        updateBadge(detected);
-        sendResponse({ detected: detected });
-    }
-});
+console.log('%cDork Scout content script ready (Firefox + Chrome compatible)', 'color:#6f8a5e;font-size:10px');

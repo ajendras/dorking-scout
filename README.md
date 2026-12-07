@@ -100,7 +100,7 @@ Interactive pie/bar charts + table showing tech distribution and counts across a
 </td>
 <td colspan="2">
 🧩 <b>Browser Extension</b><br>
-Companion Chrome/Edge extension with Wappalyzer-style detection, dark mode support (system preference + toggle), per-dork copy buttons and one-click Google search. Works offline with bundled patterns or uses local API for latest dorks.
+Companion cross-browser extension (Chrome, Edge, Firefox) with Wappalyzer-style detection, dark mode support (system preference + toggle), per-dork copy buttons and one-click Google search. Works offline with bundled patterns or uses local API for latest dorks. Updated manifest and organic popup styling ensure consistent UX across browsers.
 </td>
 </tr>
 <tr>
@@ -425,17 +425,16 @@ Returns recent searches, result counts and total unique domains persisted in the
 
 ### Browser Extension
 
-A companion Chrome/Edge extension lives in the `extension/` directory. It performs lightweight technology detection on the current page using the same regex signatures as the Python backend (inspired by Wappalyzer). Detected technologies that match the curated dork database are presented in a clean popup UI with **dark mode support** (auto-detects system preference with manual toggle) and **copy buttons** for each dork pattern. One-click "Search" buttons open Google with the exact high-signal dork.
+A companion cross-browser extension (Chrome, Edge, Firefox) lives in the `extension/` directory. It performs lightweight technology detection on the current page using the same regex signatures as the Python backend (inspired by Wappalyzer). Detected technologies that match the curated dork database are presented in a clean popup UI with **dark mode support** (auto-detects system preference with manual toggle) and **copy buttons** for each dork pattern. One-click "Search" buttons open Google with the exact high-signal dork. The manifest includes `browser_specific_settings` for Firefox and the popup uses cross-browser CSS variables, system fonts and organic styling that renders consistently on all three browsers.
 
 **Installation**
 
-1. Open `chrome://extensions/` (or `edge://extensions/`)
-2. Enable **Developer mode**
-3. Click **Load unpacked** and select the `extension` folder
-4. Visit any site using a known technology (Shopify, Stripe, WooCommerce, etc.)
-5. Click the Dork Scout icon in the toolbar
+1. **Chrome / Edge**: Open `chrome://extensions/` (or `edge://extensions/`), enable **Developer mode**, click **Load unpacked** and select the `extension` folder.
+2. **Firefox**: Navigate to `about:debugging#/runtime/this-firefox`, click **Load Temporary Add-on** and select the `manifest.json` (or any file inside the `extension` folder). The extension will remain until Firefox is restarted.
 
-The extension works completely offline with a bundled copy of signatures and dorks; it will also attempt to call the local Dork Scout API (`/api/dorks`) when the server is running for the freshest patterns.
+Visit any site using a known technology (Shopify, Stripe, WooCommerce, etc.) and click the Dork Scout icon in the toolbar.
+
+The extension works completely offline with a bundled copy of signatures and dorks; it will also attempt to call the local Dork Scout API (`/api/dorks`) when the server is running for the freshest patterns (requires the `http://127.0.0.1:8000` host permission).
 
 <details><summary>Exporting results programmatically</summary>
 
@@ -524,7 +523,7 @@ The codebase separates concerns cleanly: `dorks.py` and `config.py` manage the c
 ├── dorks.json                     # Optional override (merged with DEFAULT_DORK_DB)
 ├── data/                          # (created by docker compose) persisted SQLite DB
 ├── config/                        # (created by user) custom dorks.json / noise_domains.txt
-├── extension/                     # Companion browser extension (Manifest V3)
+├── extension/                     # Companion cross-browser extension (Manifest V3, Firefox-ready)
 │   ├── manifest.json
 │   ├── popup.html
 │   ├── popup.js
@@ -587,7 +586,7 @@ The suite (`tests/test_dorks.py`, `tests/test_search.py` and `tests/test_schedul
 - [x] Implement per-engine result cache in DiscoveryStore (TTL 24h) to skip duplicate queries and speed up repeated scans
 - [x] Add official Dockerfile + docker-compose.yml with volume for db and config for easy self-hosted deployment
 - [x] Support Slack and Discord formatted webhook alerts with embedded domain list and relevance scores
-- [ ] Extend browser extension to Firefox with updated manifest and cross-browser popup styling
+- [x] Extend browser extension to Firefox with updated manifest and cross-browser popup styling
 - [ ] Add interactive CLI mode (dork-scout wizard) using questionary for guided category/tech/term selection
 - [ ] Add Chart.js histogram to analytics dashboard showing domain-age distribution with same live filter support
 - [ ] Write end-to-end tests in test_search.py for full bulk CLI pipeline including dry-run and CSV output verification

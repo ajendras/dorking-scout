@@ -4,108 +4,218 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Dork Scout</title>
-    <script src="https://cdn.tailwindcss.com"></script>
     <style>
-        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500&amp;family=Playfair+Display:wght@700&amp;display=swap');
+        @import url('https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&amp;family=Space+Grotesk:wght@500;600&amp;display=swap');
         
         :root {
-            --primary: 199 106 59;
+            --bg-light: #f9f4eb;
+            --text-light: #3f2a1e;
+            --card-light: #fffef7;
+            --accent: #c56a3b;
+            --olive: #6f8a5e;
+            --border-light: #d4b89e;
         }
         
-        .tail-container {
-            font-family: 'Inter', system_ui, sans-serif;
+        @media (prefers-color-scheme: dark) {
+            :root {
+                --bg-light: #2c2520;
+                --text-light: #e8d5b7;
+                --card-light: #3a3228;
+                --border-light: #6f8a5e;
+            }
         }
         
-        .logo-font {
-            font-family: 'Playfair Display', serif;
+        body.dark {
+            --bg-light: #2c2520;
+            --text-light: #e8d5b7;
+            --card-light: #3a3228;
+            --border-light: #6f8a5e;
         }
-
+        
+        * {
+            box-sizing: border-box;
+        }
+        
+        body {
+            width: 380px;
+            margin: 0;
+            padding: 0;
+            font-family: 'Space Grotesk', system-ui, sans-serif;
+            background: var(--bg-light);
+            color: var(--text-light);
+            line-height: 1.4;
+            overflow-x: hidden;
+        }
+        
+        .header {
+            background: linear-gradient(90deg, #c56a3b, #6f8a5e);
+            color: white;
+            padding: 16px 20px;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            box-shadow: 0 2px 8px rgba(60, 45, 20, 0.15);
+        }
+        
+        .logo {
+            font-family: 'Instrument Serif', serif;
+            font-size: 22px;
+            font-weight: 600;
+            letter-spacing: -0.5px;
+        }
+        
+        .tag {
+            font-size: 10px;
+            background: rgba(255,255,255,0.25);
+            padding: 2px 9px;
+            border-radius: 9999px;
+            backdrop-filter: blur(4px);
+        }
+        
+        .content {
+            padding: 20px;
+        }
+        
+        #status {
+            text-align: center;
+            font-size: 13px;
+            color: var(--olive);
+            margin-bottom: 16px;
+            min-height: 20px;
+        }
+        
         .tech-card {
-            transition: all 0.2s cubic-bezier(0.4, 0.0, 0.2, 1);
+            background: var(--card-light);
+            border: 2px solid var(--border-light);
+            border-radius: 16px;
+            padding: 16px;
+            margin-bottom: 16px;
+            box-shadow: 3px 4px 0 #d4b89e;
+            transition: transform 0.2s cubic-bezier(0.4, 0, 0.2, 1);
         }
         
         .tech-card:hover {
-            transform: translateY(-3px);
-            box-shadow: 0 20px 25px -5px rgb(0 0 0 / 0.1), 0 8px 10px -6px rgb(0 0 0 / 0.1);
+            transform: translateY(-2px);
         }
         
-        .dark .tech-card:hover {
-            box-shadow: 0 20px 25px -5px rgb(0 0 0 / 0.3), 0 8px 10px -6px rgb(0 0 0 / 0.3);
+        .tech-name {
+            font-size: 18px;
+            font-weight: 600;
+            color: var(--accent);
+            margin-bottom: 4px;
+            display: flex;
+            align-items: center;
+            gap: 8px;
         }
         
-        .dork-row {
-            font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
-        }
-
-        .toast {
-            animation: toastIn 0.3s ease forwards;
+        .dork-container {
+            margin-top: 12px;
+            background: rgba(212, 184, 158, 0.1);
+            border-radius: 8px;
+            padding: 12px;
+            font-family: ui-monospace, monospace;
+            font-size: 12px;
+            color: #5c4634;
+            border: 1px dashed var(--border-light);
+            white-space: pre-wrap;
+            word-break: break-all;
         }
         
-        @keyframes toastIn {
-            from {
-                transform: translate(-50%, 20px);
-                opacity: 0;
-            }
-            to {
-                transform: translate(-50%, 0);
-                opacity: 1;
-            }
+        .actions {
+            display: flex;
+            gap: 8px;
+            margin-top: 12px;
+        }
+        
+        button {
+            flex: 1;
+            padding: 9px 12px;
+            border: none;
+            border-radius: 8px;
+            font-size: 12px;
+            font-weight: 600;
+            cursor: pointer;
+            transition: all 0.2s;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            gap: 6px;
+        }
+        
+        .btn-copy {
+            background: var(--olive);
+            color: white;
+        }
+        
+        .btn-copy:hover {
+            background: #5a7450;
+            transform: scale(1.03);
+        }
+        
+        .btn-search {
+            background: var(--accent);
+            color: white;
+        }
+        
+        .btn-search:hover {
+            background: #b55e34;
+            transform: scale(1.03);
+        }
+        
+        .no-results {
+            text-align: center;
+            padding: 40px 20px;
+            color: #8a6f55;
+            font-size: 14px;
+        }
+        
+        .footer {
+            text-align: center;
+            font-size: 10px;
+            color: #8a6f55;
+            padding: 12px;
+            border-top: 1px solid var(--border-light);
+            background: rgba(212, 184, 158, 0.15);
+        }
+        
+        .toggle-dark {
+            background: none;
+            border: 1px solid var(--border-light);
+            width: 28px;
+            height: 28px;
+            border-radius: 50%;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-size: 14px;
+            cursor: pointer;
         }
     </style>
 </head>
-<body class="tail-container w-80 bg-stone-50 dark:bg-zinc-950 text-stone-800 dark:text-stone-200 min-h-[420px] flex flex-col">
-    <div class="flex-1 p-5">
-        <!-- Header -->
-        <div class="flex items-center justify-between mb-5">
-            <div class="flex items-center gap-x-3">
-                <div class="w-9 h-9 bg-gradient-to-br from-amber-500 to-emerald-600 rounded-2xl flex items-center justify-center text-3xl shadow-inner">🔎</div>
-                <div>
-                    <h1 class="logo-font text-2xl font-bold tracking-tighter text-amber-800 dark:text-amber-300">Dork Scout</h1>
-                    <p class="text-[10px] text-emerald-700 dark:text-emerald-400 font-medium -mt-1">OSINT • dorks</p>
-                </div>
-            </div>
-            
-            <div class="flex items-center gap-x-2">
-                <button id="theme-toggle"
-                        class="w-9 h-9 flex items-center justify-center text-xl hover:bg-stone-200 dark:hover:bg-zinc-800 rounded-2xl transition-all active:scale-95">
-                    <!-- populated by JS -->
-                </button>
-            </div>
+<body>
+    <div class="header">
+        <div class="logo">Dork Scout</div>
+        <div class="flex items-center gap-3">
+            <div class="tag">FIREFOX READY</div>
+            <div onclick="toggleDarkMode()" class="toggle-dark" title="Toggle dark mode">🌗</div>
         </div>
-
-        <!-- Status -->
-        <div id="status-bar"
-             class="px-3 py-1.5 text-xs font-medium bg-white dark:bg-zinc-900 border border-stone-200 dark:border-zinc-700 rounded-3xl flex items-center gap-x-2 mb-5 shadow-sm">
-            <div id="status-dot" class="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></div>
-            <span id="status-text" class="text-stone-500 dark:text-stone-400">Scanning page...</span>
-        </div>
-
-        <!-- Detected technologies -->
-        <div class="mb-2">
-            <div class="flex items-baseline justify-between mb-3">
-                <h2 class="uppercase text-xs font-semibold tracking-[0.5px] text-stone-500 dark:text-stone-400">Detected on page</h2>
-                <span id="detected-count" 
-                      class="text-[10px] px-2.5 py-px bg-emerald-100 dark:bg-emerald-900 text-emerald-700 dark:text-emerald-300 rounded-full font-mono">0</span>
-            </div>
-            
-            <div id="detected-list" class="space-y-4">
-                <!-- Populated by JS -->
-            </div>
-            
-            <div id="no-detection" class="hidden py-12 text-center">
-                <div class="mx-auto w-16 h-16 flex items-center justify-center text-5xl mb-4 opacity-40">🌐</div>
-                <p class="text-stone-400 dark:text-zinc-500 text-sm">No matching technologies found.</p>
-                <p class="text-[10px] text-stone-400 dark:text-zinc-600 mt-1">Try Shopify, Stripe, WooCommerce, WordPress...</p>
-            </div>
+    </div>
+    <div class="content">
+        <div id="status">Detecting technologies...</div>
+        
+        <div id="detected"></div>
+        
+        <div id="no-tech" class="no-results hidden">
+            <div style="font-size: 42px; margin-bottom: 12px;">🔎</div>
+            <div class="font-medium">No supported technologies detected</div>
+            <div style="font-size: 12px; margin-top: 8px;">Try visiting a site using Shopify, Stripe, WooCommerce or similar.</div>
         </div>
     </div>
     
-    <!-- Footer hint -->
-    <div class="border-t border-stone-200 dark:border-zinc-800 bg-stone-100 dark:bg-zinc-900 px-5 py-3 text-[10px] text-center text-stone-400 dark:text-zinc-500 flex items-center justify-center gap-x-2">
-        <span class="opacity-60">💡</span>
-        <span>Server running? Gets freshest dorks</span>
+    <div class="footer">
+        Cross-browser • Works offline • Curated dorks
     </div>
-
+    
     <script src="popup.js"></script>
 </body>
 </html>

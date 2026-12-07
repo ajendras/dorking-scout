@@ -2,10 +2,12 @@
   "manifest_version": 3,
   "name": "Dork Scout",
   "version": "0.2.0",
-  "description": "Detect technologies on the current page and get curated dorks. Now with dark mode and copy buttons.",
+  "description": "Wappalyzer-style tech detection with curated high-signal dorks. Cross-browser support (Chrome, Edge, Firefox).",
   "permissions": [
-    "activeTab",
-    "scripting"
+    "activeTab"
+  ],
+  "host_permissions": [
+    "http://127.0.0.1:8000/*"
   ],
   "action": {
     "default_popup": "popup.html",
@@ -13,9 +15,20 @@
   },
   "content_scripts": [
     {
-      "matches": ["<all_urls>"],
-      "js": ["content.js"],
-      "run_at": "document_end"
+      "matches": [
+        "http://*/*",
+        "https://*/*"
+      ],
+      "js": [
+        "content.js"
+      ],
+      "run_at": "document_idle"
     }
-  ]
+  ],
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "dork-scout@ajendra.info",
+      "strict_min_version": "102.0"
+    }
+  }
 }
