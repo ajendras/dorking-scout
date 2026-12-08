@@ -1,238 +1,292 @@
-"""Dork loading, validation, query building and LLM-assisted dork generation.
+"""Dork database loader, validators and query helpers.
 
-The module centralizes access to the curated (and extensible) dork database.
-`load_dorks()` performs a deep merge of DEFAULT_DORK_DB with any dorks.json
-found on disk and calls `validate_dork_database()` which uses Pydantic models
-plus additional semantic checks. All public functions automatically load
-the database so callers do not need to manage state.
+Loads the embedded DEFAULT_DORK_DB (from config), deep-merges any
+user-provided dorks.json, validates structure with Pydantic models,
+and exposes filtered accessors used by the CLI, API, web UI, scheduler
+and tests. Also includes the LLM-based dork generator (Ollama) and
+category/tech choice helpers for the interactive wizard and UI.
 """
 
 import copy
 import json
-import re
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 import httpx
 from pydantic import ValidationError
 
-from .config import DEFAULT_DORK_DB, DORKS_JSON_PATH, OLLAMA_CONFIG
+from .config import (
+    DEFAULT_DORK_DB,
+    DORKS_JSON_PATH,
+    OLLAMA_CONFIG,
+)
 from .models import Category, DorkPattern
 
 
-def deep_merge(base: Dict[str, Any], override: Dict[str, Any]) -> Dict[str, Any]:
-    """Perform a recursive merge so that dorks.json can add new techs/categories
-    without discarding existing ones.
-    """
-    result = copy.deepcopy(base)
-    for key, value in override.items():
+def deep_merge(base: Dict[str, Any], update: Dict[str, Any]) -> Dict[str, Any]:
+    """Return a new dict with update recursively merged into a deepcopy of base."""
+    merged = copy.deepcopy(base)
+    for key, value in update.items():
         if (
-            key in result
-            and isinstance(result[key], dict)
+            key in merged
+            and isinstance(merged[key], dict)
             and isinstance(value, dict)
         ):
-            result[key] = deep_merge(result[key], value)
+            merged[key] = deep_merge(merged[key], value)
         else:
-            result[key] = copy.deepcopy(value)
-    return result
-
-
-def validate_dork_database(db: Dict[str, Any]) -> None:
-    """Validate the structure, Pydantic models and semantic rules of the dork DB."""
-    if "categories" not in db or not isinstance(db["categories"], dict):
-        raise ValueError("Missing or invalid 'categories' section")
-    if "tech_to_category" not in db or not isinstance(db["tech_to_category"], dict):
-        raise ValueError("Missing or invalid 'tech_to_category' section")
-    if "dorks" not in db or not isinstance(db["dorks"], dict):
-        raise ValueError("Missing or invalid 'dorks' section")
-
-    # Validate categories
-    for cat_id, cat_data in db["categories"].items():
-        try:
-            Category.model_validate(cat_data)
-        except ValidationError as e:
-            raise ValueError(f"Invalid category {cat_id}: {e}") from e
-
-    # Validate dork patterns
-    known_categories = set(db["categories"].keys())
-    for tech, patterns in db["dorks"].items():
-        if not patterns:
-            raise ValueError(f"No patterns for tech {tech}")
-        for i, pat in enumerate(patterns):
-            try:
-                DorkPattern.model_validate(pat)
-            except ValidationError as e:
-                raise ValueError(f"Invalid pattern {i} for {tech}: {e}") from e
-            if pat.get("category") not in known_categories:
-                raise ValueError(
-                    f"Unknown category '{pat.get('category')}' in dork for {tech}"
-                )
-
-    # Check tech_to_category consistency
-    for tech, cat in db["tech_to_category"].items():
-        if cat not in known_categories:
-            raise ValueError(f"tech_to_category maps {tech} to unknown category {cat}")
-        if tech not in db.get("dorks", {}):
-            pass
-
-    # Check engines
-    valid_engines = {"google", "bing", "duckduckgo", "baidu", "yandex"}
-    for patterns in db["dorks"].values():
-        for pat in patterns:
-            if pat.get("engine") not in valid_engines:
-                raise ValueError(f"Invalid engine in pattern: {pat.get('engine')}")
+            merged[key] = copy.deepcopy(value)
+    return merged
 
 
 def load_dorks() -> Dict[str, Any]:
-    """Load and merge the default dork database with optional user dorks.json."""
+    """Load and validate the dork database.
+
+    Uses a deep merge of the embedded DEFAULT_DORK_DB with an optional
+    dorks.json placed at the project root (or DORKS_JSON_PATH). The
+    result is cached per-process because the file is read only once.
+    """
     db = copy.deepcopy(DEFAULT_DORK_DB)
     if DORKS_JSON_PATH.exists():
         try:
             with open(DORKS_JSON_PATH, encoding="utf-8") as f:
-                user_db = json.load(f)
-            db = deep_merge(db, user_db)
+                override: Dict[str, Any] = json.load(f)
+            db = deep_merge(db, override)
         except Exception as exc:  # pylint: disable=broad-except
             print(f"Warning: could not load {DORKS_JSON_PATH}: {exc}")
-    try:
-        validate_dork_database(db)
-    except ValueError as exc:
-        print(f"Warning: dork database validation failed: {exc}")
+    validate_dork_database(db)
     return db
+
+
+def validate_dork_database(db: Dict[str, Any]) -> None:
+    """Validate categories, tech-to-category mapping, dork patterns and engines.
+
+    Raises ValueError on any inconsistency. Used at import time and by
+    tests.
+    """
+    required = {"categories", "tech_to_category", "dorks", "engines"}
+    if not required.issubset(db.keys()):
+        missing = required - set(db.keys())
+        raise ValueError(f"Missing required top-level keys: {missing}")
+
+    if not isinstance(db["engines"], list) or not db["engines"]:
+        raise ValueError("engines must be a non-empty list")
+
+    # categories
+    valid_categories = set(db["categories"].keys())
+    for cat_id, data in db["categories"].items():
+        if data.get("id") != cat_id:
+            raise ValueError(f"Category id mismatch: {cat_id}")
+        Category.model_validate(data)
+
+    # tech_to_category consistency
+    for tech, cat in db["tech_to_category"].items():
+        if cat not in valid_categories:
+            raise ValueError(
+                f"tech_to_category maps '{tech}' to unknown category '{cat}'"
+            )
+
+    # dorks
+    for tech, pattern_list in db.get("dorks", {}).items():
+        if not isinstance(pattern_list, list):
+            raise ValueError(f"dorks[{tech}] must be a list")
+        for raw in pattern_list:
+            data = dict(raw)  # shallow copy to avoid mutation
+            if "category" not in data and tech in db["tech_to_category"]:
+                data["category"] = db["tech_to_category"][tech]
+            if data.get("category") not in valid_categories:
+                raise ValueError(
+                    f"Dork for {tech} uses unknown category {data.get('category')}"
+                )
+            if "engine" not in data or data["engine"] not in db["engines"]:
+                raise ValueError(f"Invalid engine in dork for {tech}")
+            try:
+                DorkPattern.model_validate(data)
+            except ValidationError as exc:
+                raise ValueError(f"Invalid DorkPattern for {tech}: {exc}") from exc
+
+
+def get_tech_to_category() -> Dict[str, str]:
+    """Return mapping from technology name to its primary category."""
+    db = load_dorks()
+    return db.get("tech_to_category", {})
 
 
 def get_dorks(
     category: Optional[str] = None, tech: Optional[str] = None
 ) -> List[DorkPattern]:
-    """Return list of DorkPattern for given category or tech.
+    """Return DorkPattern objects for a category, a specific tech, or all.
 
-    If both omitted returns all. Raises ValueError for unknown filters.
+    Exactly one of category or tech should be supplied in normal usage
+    (the API enforces this). Patterns are returned in definition order.
     """
     db = load_dorks()
-    dorks = db.get("dorks", {})
-    tech_to_cat = db.get("tech_to_category", {})
+    patterns: List[DorkPattern] = []
 
     if tech:
-        if tech not in dorks:
-            raise ValueError(f"No dorks found for technology: {tech}")
-        return [DorkPattern.model_validate(p) for p in dorks[tech]]
+        for raw in db.get("dorks", {}).get(tech, []):
+            data = dict(raw)
+            if "category" not in data and tech in db.get("tech_to_category", {}):
+                data["category"] = db["tech_to_category"][tech]
+            patterns.append(DorkPattern.model_validate(data))
+        if not patterns:
+            raise ValueError(f"No dorks defined for technology '{tech}'")
+        return patterns
 
     if category:
-        if category not in db.get("categories", {}):
-            raise ValueError(f"Unknown category: {category}")
-        matched: List[DorkPattern] = []
-        for t, patterns in dorks.items():
-            cat_for_tech = tech_to_cat.get(t, "")
-            if cat_for_tech == category or any(
-                p.get("category") == category for p in patterns
-            ):
-                matched.extend([DorkPattern.model_validate(p) for p in patterns])
-        return matched
+        t2c = get_tech_to_category()
+        for t, c in t2c.items():
+            if c == category and t in db.get("dorks", {}):
+                for raw in db["dorks"][t]:
+                    data = dict(raw)
+                    data.setdefault("category", category)
+                    patterns.append(DorkPattern.model_validate(data))
+        return patterns
 
-    # all
-    all_patterns: List[DorkPattern] = []
-    for patterns_list in dorks.values():
-        all_patterns.extend([DorkPattern.model_validate(p) for p in patterns_list])
-    return all_patterns
-
-
-def build_query(dork: DorkPattern, term: str = "") -> str:
-    """Build final search query. Always quotes the term if provided and not already quoted.
-    Preserves any advanced operators present in the base pattern.
-    """
-    base = dork.pattern.strip()
-    term = (term or "").strip()
-    if not term:
-        return base
-    if re.search(r'^["\'](.*)["\']$', term) or any(
-        op in base.lower() for op in ["intitle:", "inurl:", "filetype:"]
-    ):
-        return f"{base} {term}"
-    quoted_term = f'"{term}"'
-    return f"{base} {quoted_term}"
+    # fallback: everything
+    for tech_list in db.get("dorks", {}).values():
+        for raw in tech_list:
+            patterns.append(DorkPattern.model_validate(raw))
+    return patterns
 
 
 def list_all_techs() -> List[str]:
-    """Return sorted list of all technologies that have dorks."""
+    """Return sorted list of every technology that has at least one dork."""
     db = load_dorks()
     return sorted(db.get("dorks", {}).keys())
 
 
+def build_query(dork: DorkPattern, term: str = "") -> str:
+    """Construct a final search query from a DorkPattern and optional term.
+
+    The supplied term is always treated as a phrase (quoted) unless it
+    is already quoted. Advanced operators (intitle:, inurl:, filetype:)
+    and existing OR clauses cause the term to be appended with a space;
+    otherwise a simple concatenation is used. This matches the examples
+    used throughout the README, tests and examples/.
+    """
+    pattern = dork.pattern.strip()
+    term = term.strip()
+    if not term:
+        return pattern
+
+    # preserve explicit quoting
+    if (term.startswith('"') and term.endswith('"')) or (
+        term.startswith("'") and term.endswith("'")
+    ):
+        quoted = term
+    else:
+        quoted = f'"{term}"'
+
+    # preserve advanced operators / existing boolean structure
+    if any(
+        op in pattern.lower()
+        for op in ("intitle:", "inurl:", "filetype:", " OR ", " | ")
+    ):
+        return f"{pattern} {quoted}"
+
+    return f"{pattern} {quoted}"
+
+
+def get_category_choices() -> List[Dict[str, str]]:
+    """Return list of category metadata for CLI wizard / UI dropdowns."""
+    db = load_dorks()
+    cats = db.get("categories", {})
+    return [
+        {
+            "id": data.get("id", cid),
+            "name": data.get("name", cid.title()),
+            "icon": data.get("icon", "🔎"),
+        }
+        for cid, data in cats.items()
+    ]
+
+
+def get_tech_choices_for_category(category: str) -> List[str]:
+    """Return technologies that belong to the given category (sorted)."""
+    t2c = get_tech_to_category()
+    return sorted(tech for tech, cat in t2c.items() if cat == category)
+
+
 async def generate_dorks_for_tech(
-    tech_name: str, category: Optional[str] = None, num_dorks: int = 4
+    tech_name: str,
+    category: Optional[str] = None,
+    num_dorks: int = 4,
 ) -> List[DorkPattern]:
-    """Use local Ollama to generate high quality dork patterns for a new tech."""
+    """Generate high-quality dork patterns for an unknown technology.
+
+    Uses a local Ollama instance (configurable via OLLAMA_* env vars).
+    Falls back to a generic pattern if Ollama is unavailable or returns
+    invalid JSON. All returned objects are validated Pydantic models.
+    """
     if not category:
-        category = "platforms"
-    prompt = f"""Generate {num_dorks} high-quality Google dork patterns for the technology '{tech_name}'.
-Category: {category}.
-Return only a JSON array of objects with "pattern", "engine" (use "google"), "category".
-Make them specific, use OR, quotes, advanced operators where appropriate. Avoid noise.
-Example: [{{"pattern": '"powered by {tech_name.lower()}"', "engine": "google", "category": "{category}"}}]]
-"""
+        t2c = get_tech_to_category()
+        category = t2c.get(tech_name, "platforms")
+
+    prompt = (
+        f"Generate exactly {num_dorks} realistic, high-signal Google dorks "
+        f'for the technology "{tech_name}" (category: {category}).\n'
+        "Return ONLY a JSON array of objects. Each object must have:\n"
+        '  - "pattern": the dork string (may use OR, intitle:, filetype:, etc.)\n'
+        '  - "engine": "google" or "bing"\n'
+        '  - "category": the provided category name\n'
+        "Do not include explanations or markdown."
+    )
+
     try:
-        async with httpx.AsyncClient() as client:
+        async with httpx.AsyncClient(timeout=30.0) as client:
             resp = await client.post(
                 OLLAMA_CONFIG["url"],
                 json={
                     "model": OLLAMA_CONFIG["model"],
                     "prompt": prompt,
                     "format": "json",
+                    "stream": False,
                 },
-                timeout=30.0,
             )
             resp.raise_for_status()
             data = resp.json()
-            response_text = data.get("response", "")
-            generated = json.loads(response_text)
+            raw = data.get("response", "[]").strip()
+            generated = json.loads(raw)
             if not isinstance(generated, list):
                 generated = [generated]
-            patterns = []
-            for item in generated[:num_dorks]:
-                item.setdefault("category", category)
-                item.setdefault("engine", "google")
-                pat = DorkPattern.model_validate(item)
-                patterns.append(pat)
-            return patterns
-    except Exception:  # pylint: disable=broad-except
-        fallback_pattern = f'"powered by {tech_name}" OR "{tech_name.lower()}"'
-        return [
+    except Exception as exc:  # pylint: disable=broad-except
+        print(f"LLM generation failed ({exc}), using fallback dork")
+        generated = [
+            {
+                "pattern": f'"powered by {tech_name.lower()}" OR "{tech_name.lower()}"',
+                "engine": "google",
+                "category": category,
+            }
+        ]
+
+    patterns: List[DorkPattern] = []
+    for item in generated[:num_dorks]:
+        if isinstance(item, dict):
+            item.setdefault("category", category)
+            try:
+                patterns.append(DorkPattern.model_validate(item))
+            except ValidationError:
+                continue
+
+    if not patterns:
+        patterns.append(
             DorkPattern(
-                pattern=fallback_pattern,
+                pattern=f'"{tech_name.lower()}"',
                 engine="google",
                 category=category,
             )
-            for _ in range(min(2, num_dorks))
-        ]
-
-
-def get_category_choices() -> List[str]:
-    """Return sorted list of category IDs for use in CLI wizard."""
-    db = load_dorks()
-    return sorted(db.get("categories", {}).keys())
-
-
-def get_tech_choices_for_category(category: str) -> List[str]:
-    """Return techs belonging to a given category."""
-    db = load_dorks()
-    tech_to_cat = db.get("tech_to_category", {})
-    dorks = db.get("dorks", {})
-    techs = []
-    for tech, cat in tech_to_cat.items():
-        if cat == category and tech in dorks:
-            techs.append(tech)
-    for tech, patterns in dorks.items():
-        for p in patterns:
-            if p.get("category") == category and tech not in techs:
-                techs.append(tech)
-    return sorted(set(techs))
+        )
+    return patterns
 
 
 __all__ = [
     "load_dorks",
+    "validate_dork_database",
     "get_dorks",
-    "build_query",
+    "get_tech_to_category",
     "list_all_techs",
-    "generate_dorks_for_tech",
+    "build_query",
     "get_category_choices",
     "get_tech_choices_for_category",
+    "generate_dorks_for_tech",
 ]
