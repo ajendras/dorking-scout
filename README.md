@@ -96,7 +96,7 @@ Local LLM (Ollama) helper generates high-quality dorks for unknown or new tech
 <tr>
 <td>
 📊 <b>Analytics Dashboard</b><br>
-Interactive pie/bar charts + table showing tech distribution and counts across all persisted results (powered by the SQLite store). Now includes live date-range and tech filters with instant Chart.js updates.
+Interactive pie/bar/histogram charts + table showing tech distribution, domain age distribution and counts across all persisted results (powered by the SQLite store). Now includes live date-range and tech filters with instant Chart.js updates.
 </td>
 <td colspan="2">
 🧩 <b>Browser Extension</b><br>
@@ -353,11 +353,12 @@ Navigate to **http://127.0.0.1:8000/analytics** (or click the Analytics tab in t
 - Total unique domains discovered so far
 - A pie chart of technology distribution (percentage of domains per tech)
 - A horizontal bar chart of the top 10 technologies by count
+- A new histogram showing domain-age distribution (binned: 0-30 days, 31-90 days, 91-365 days, 1-2 years, >2 years) using Chart.js
 - A sortable table with exact counts and percentages
 
-**New**: Date-range filter (From/To inputs using `first_seen`) and tech filter (multi-select). Changing any filter triggers a live AJAX request to `/api/analytics` (with query params `date_from`, `date_to`, `tech=Stripe,Shopify`). The response includes `applied_filters`. Chart.js instances are destroyed and recreated with fresh data for instant updates. A Reset button and URL query persistence are included. Tech list is dynamically loaded from `/api/techs`.
+**New**: Date-range filter (From/To inputs using `first_seen`) and tech filter (multi-select). Changing any filter triggers a live AJAX request to `/api/analytics` (with query params `date_from`, `date_to`, `tech=Stripe,Shopify`). The response includes `applied_filters`. Chart.js instances (including the new age histogram) are destroyed and recreated with fresh data for instant updates. A Reset button and URL query persistence are included. Tech list is dynamically loaded from `/api/techs`.
 
-Data is aggregated live from the SQLite store (`get_tech_distribution()` and `get_total_unique_domains()` — both now accept the three filter parameters). Every search and scheduled job automatically updates the underlying counts. The charts are rendered with Chart.js (loaded from CDN) and refresh when new data arrives.
+Data is aggregated live from the SQLite store (`get_tech_distribution()`, `get_total_unique_domains()` and the new `get_domain_age_distribution()` — all respect the three filter parameters). Every search and scheduled job automatically updates the underlying counts. The charts are rendered with Chart.js (loaded from CDN) and refresh when new data arrives.
 
 **API access**
 
@@ -365,7 +366,7 @@ Data is aggregated live from the SQLite store (`get_tech_distribution()` and `ge
 curl "http://127.0.0.1:8000/api/analytics?date_from=2024-01-01&tech=Stripe,Shopify"
 ```
 
-Returns `total_domains`, `tech_distribution`, `top_techs`, `applied_filters` and a timestamp. This powers both the UI and any external dashboards.
+Returns `total_domains`, `tech_distribution`, `top_techs`, `age_distribution`, `applied_filters` and a timestamp. This powers both the UI and any external dashboards.
 
 ### CLI bulk processing (new)
 
@@ -519,7 +520,7 @@ flowchart TD
     EXT[Browser Extension<br/>(extension/)] --> DETECT[Content script<br/>Wappalyzer-style detection]
     EXT --> POPUP[Popup UI<br/>shows detected tech + one-click Google dorks]
     POPUP --> API
-    Analytics[Analytics UI + Chart.js<br/>with live date-range + tech filters] --> API
+    Analytics[Analytics UI + Chart.js<br/>with live date-range + tech filters + new age histogram] --> API
     SchedulesUI[/schedules HTMX UI<br/>live table, CRUD forms, polling] --> Web
     CLI[CLI (main.py)<br/>bulk + wizard subcommands] --> Search
     CLI --> Detector
@@ -604,7 +605,7 @@ The suite (`tests/test_dorks.py`, `tests/test_search.py` and `tests/test_schedul
 - [x] Support Slack and Discord formatted webhook alerts with embedded domain list and relevance scores
 - [x] Extend browser extension to Firefox with updated manifest and cross-browser popup styling
 - [x] Add interactive CLI mode (dork-scout wizard) using questionary for guided category/tech/term selection
-- [ ] Add Chart.js histogram to analytics dashboard showing domain-age distribution with same live filter support
+- [x] Add Chart.js histogram to analytics dashboard showing domain-age distribution with same live filter support
 - [ ] Write end-to-end tests in test_search.py for full bulk CLI pipeline including dry-run and CSV output verification
 
 > 🤖 This roadmap is worked through continuously — ideas and PRs welcome!
