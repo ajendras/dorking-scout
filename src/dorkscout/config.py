@@ -64,6 +64,7 @@ DEFAULT_DORK_DB: Dict[str, Any] = {
         "BigCommerce": "platforms",
         "Books": "niches",
         "Shoes": "niches",
+        "Reports": "documents",
     },
     "dorks": {
         "Shopify": [
@@ -130,6 +131,18 @@ DEFAULT_DORK_DB: Dict[str, Any] = {
                 "pattern": '"running shoes" OR "sneaker store" -site:amazon.com',
                 "engine": "google",
                 "category": "niches",
+            },
+        ],
+        "Reports": [
+            {
+                "pattern": 'filetype:pdf ("financial report" OR contract OR resume) -site:*.gov',
+                "engine": "google",
+                "category": "documents",
+            },
+            {
+                "pattern": 'intitle:"confidential" OR intitle:"invoice" filetype:pdf',
+                "engine": "google",
+                "category": "documents",
             },
         ],
     },
