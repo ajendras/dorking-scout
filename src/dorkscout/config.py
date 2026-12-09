@@ -218,3 +218,10 @@ def get_backoff_config() -> Dict[str, Any]:
     SearchClient.rate limiting (and any HTTP enrichment calls).
     """
     return BACKOFF_CONFIG
+
+
+def get_alert_config() -> Dict[str, Any]:
+    """Return the alert configuration dictionary containing SMTP settings
+    and webhook defaults used by AlertScheduler for email and HTTP alerts.
+    """
+    return ALERT_CONFIG
