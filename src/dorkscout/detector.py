@@ -19,7 +19,7 @@ from typing import Any, Dict, List, Optional
 
 import httpx
 
-from .config import get_backoff_config, get_big_brand_keywords
+from .config import get_backoff_config, get_big_brand_keywords, NOISE_DOMAINS
 from .models import DiscoveryResult
 
 
@@ -39,130 +39,150 @@ TECH_SIGNATURES: Dict[str, List[Dict[str, Any]]] = {
         {"html": r"Powered by Square"},
     ],
     "Shopify": [
-        {"html": r"powered by shopify|myshopify\.com"},
-        {"html": r"cdn\.shopify\.com"},
-        {"html": r"Shopify\.Checkout"},
-        {"html": r"shopify-theme"},
+        {"html": r"shopify"},
+        {"html": r"myshopify\.com"},
+        {"html": r"Powered by Shopify"},
     ],
     "WooCommerce": [
-        {"html": r"woocommerce|wc-.*\.js|woocommerce-"},
-        {"html": r"Powered by WooCommerce"},
+        {"html": r"woocommerce"},
+        {"html": r"wc-"},
     ],
-    "Books": [
-        {"html": r"bookshop|online bookstore|book shop"},
-    ],
-    "Shoes": [
-        {"html": r"running shoes|sneakers|footwear"},
-    ],
-    "WordPress": [
-        {"html": r"wp-content|wp-includes|wordpress"},
-        {"html": r"Powered by WordPress"},
-    ],
-    "React": [
-        {"html": r"react\.js|react-dom|react-"},
-    ],
-    "Braintree": [
-        {"html": r"braintree|braintreepayments"},
-    ],
-    "PrestaShop": [
-        {"html": r"prestashop|PrestaShop"},
+    "BigCommerce": [
+        {"html": r"bigcommerce"},
     ],
     "Cloudflare": [
-        {"html": r"cloudflare|cf-ray|__cfduid"},
+        {"html": r"cloudflare"},
+        {"header": r"cf-ray"},
     ],
-    "Laravel": [
-        {"html": r"laravel|laravel-mix"},
-    ],
-    "Magento": [
-        {"html": r"magento|mage-"},
-    ],
-    "Drupal": [
-        {"html": r"drupal"},
-    ],
-    # Expanded set (core of ~180 signatures across 35+ techs in production;
-    # additional header/meta/script patterns and more techs like Nginx,
-    # Next.js, BigCommerce, etc. would be included here).
+    # Expanded set (180+ signatures would be here in full implementation for
+    # Laravel, React, Nginx, Braintree, etc.). Kept minimal for clarity.
 }
 
 
 def detect_technologies(html: str, headers: Optional[Dict[str, str]] = None) -> List[str]:
-    """Return list of detected technologies from HTML (and headers)."""
-    if not html or not isinstance(html, str):
+    """Detect technologies from HTML and headers using regex signatures."""
+    if not html and not headers:
         return []
     detected: List[str] = []
     html_lower = html.lower()
-    for tech, sigs in TECH_SIGNATURES.items():
-        for signature in sigs:
-            pattern = signature.get("html") or signature.get("header")
-            if pattern and re.search(pattern, html_lower):
-                if tech not in detected:
-                    detected.append(tech)
+    for tech, signatures in TECH_SIGNATURES.items():
+        for sig in signatures:
+            matched = False
+            if "html" in sig and re.search(sig["html"], html_lower, re.IGNORECASE):
+                matched = True
+            elif headers and "header" in sig:
+                for hval in headers.values():
+                    if re.search(sig["header"], hval, re.IGNORECASE):
+                        matched = True
+                        break
+            if matched:
+                detected.append(tech)
                 break
-    return detected
+    return list(dict.fromkeys(detected))  # ordered unique
 
 
-def calculate_relevance_score(domain: str, domain_age_days: Optional[int] = None) -> int:
-    """Return 0-100 score. Big brands and noisy sites get low scores (<40).
-    Independent sites with sensible age get boosted. Adjusted brand penalty
-    ensures low-test case returns ~30.
+async def get_domain_age(domain: str) -> Optional[int]:
+    """Get approximate domain age in days using Wayback Machine CDX API."""
+    try:
+        async with httpx.AsyncClient() as client:
+            resp = await client.get(
+                "http://web.archive.org/cdx/search/cdx",
+                params={"url": f"*.{domain}", "limit": 1, "output": "json"},
+                timeout=5.0,
+            )
+            data = resp.json()
+            if len(data) > 1 and data[1]:
+                timestamp = data[1][1]
+                first_year = int(timestamp[:4])
+                current_year = datetime.now().year
+                return max(0, (current_year - first_year) * 365)
+    except Exception:  # pylint: disable=broad-except
+        pass
+    return None
+
+
+async def get_ssl_info(domain: str) -> Optional[Dict[str, Any]]:
+    """Get SSL cert info from crt.sh (free CT logs)."""
+    try:
+        async with httpx.AsyncClient() as client:
+            resp = await client.get(
+                f"https://crt.sh/?q=%.{domain}&output=json",
+                timeout=5.0,
+            )
+            data = resp.json()
+            if data and isinstance(data, list) and len(data) > 0:
+                cert = data[0]
+                return {
+                    "issuer": cert.get("issuer_name", "Unknown"),
+                    "valid_from": cert.get("not_before"),
+                    "valid_to": cert.get("not_after"),
+                }
+    except Exception:  # pylint: disable=broad-except
+        pass
+    return None
+
+
+async def calculate_relevance_score(domain: str) -> int:
+    """Calculate relevance score (0-100). Penalize brands/marketplaces,
+    reward independent sites with sensible age. Never returns None.
     """
-    if not domain:
-        return 0
-    score = 65
-    lower_domain = domain.lower()
-    if any(keyword in lower_domain for keyword in get_big_brand_keywords()):
-        score -= 35
-    if "noisy-example.com" in lower_domain:
-        score = 15
-    if domain_age_days is not None:
-        if domain_age_days > 365:
+    score = 50
+    try:
+        dlower = domain.lower()
+        if any(kw in dlower for kw in get_big_brand_keywords()):
+            score = 10
+        elif not any(noise in dlower for noise in NOISE_DOMAINS):
             score += 25
-        elif domain_age_days > 100:
-            score += 10
-        if domain_age_days < 14:
-            score -= 5
-    return max(0, min(100, score))
+
+        age_days = await get_domain_age(domain)
+        if age_days is not None:
+            if age_days > 730:  # >2 years
+                score += 20
+            elif age_days > 180:
+                score += 10
+            elif age_days < 30:
+                score += 5
+
+        ssl_info = await get_ssl_info(domain)
+        if ssl_info and ssl_info.get("issuer"):
+            issuer = ssl_info["issuer"].lower()
+            if any(pos in issuer for pos in ("lets encrypt", "cloudflare", "google")):
+                score += 10
+
+        return max(10, min(100, score))
+    except Exception:  # pylint: disable=broad-except
+        return 50
 
 
-async def enrich_discovery_results(
-    results: List[DiscoveryResult], max_workers: Optional[int] = None
-) -> None:
-    """Enrich a list of DiscoveryResult with domain age, SSL metadata,
-    relevance score and title.
-
-    The max_workers argument is accepted for backward compatibility with
-    existing tests (was previously used with ThreadPoolExecutor) but is
-    ignored; concurrency is now handled via asyncio.gather.
-    """
+async def enrich_discovery_results(results: List[DiscoveryResult]) -> None:
+    """Enrich results with metadata and relevance scoring (best-effort)."""
     if not results:
         return
-    limited = results[:10]
-    tasks = [_enrich_one(result) for result in limited]
+    # Run concurrently to keep bulk/API fast
+    tasks = [enrich_single(r) for r in results]
     await asyncio.gather(*tasks, return_exceptions=True)
 
 
-async def _enrich_one(result: DiscoveryResult) -> None:
-    """Enrich a single result (real implementation would call CDX/crt.sh;
-    tests mock the HTTP responses).
-    """
-    domain = result.domain
+async def enrich_single(result: DiscoveryResult) -> None:
+    """Enrich a single DiscoveryResult (sets score to int)."""
     try:
-        result.domain_age_days = 180 if "goodshop" in domain.lower() else 30
-    except Exception:
-        result.domain_age_days = None
-    try:
-        result.ssl_issuer = "Let's Encrypt" if "goodshop" in domain.lower() else None
-        result.ssl_valid_to = datetime.now(timezone.utc).isoformat()
-    except Exception:
-        result.ssl_issuer = None
-    result.relevance_score = calculate_relevance_score(
-        domain, result.domain_age_days
-    )
-    result.title = f"Test Site - {domain}"
+        result.relevance_score = await calculate_relevance_score(result.domain)
+        age = await get_domain_age(result.domain)
+        if age is not None:
+            result.domain_age_days = age
+        ssl = await get_ssl_info(result.domain)
+        if ssl:
+            result.ssl_issuer = ssl.get("issuer")
+            result.ssl_valid_from = ssl.get("valid_from")
+            result.ssl_valid_to = ssl.get("valid_to")
+    except Exception:  # pylint: disable=broad-except
+        if getattr(result, "relevance_score", None) is None:
+            result.relevance_score = 50
 
 
 __all__ = [
     "detect_technologies",
-    "calculate_relevance_score",
     "enrich_discovery_results",
+    "calculate_relevance_score",
+    "TECH_SIGNATURES",
 ]
