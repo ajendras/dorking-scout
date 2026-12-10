@@ -118,7 +118,7 @@ New <code>dork-scout bulk</code> subcommand for processing lists of terms from a
 <tr>
 <td colspan="3">
 ⏰ <b>Scheduled Alerts</b><br>
-Persistent background jobs (APScheduler) that run curated searches on an interval, detect brand-new domains and deliver rich alerts via email (smtplib) or webhook (JSON payload)
+Persistent background jobs (APScheduler) that run curated searches on an interval, detect brand-new domains and deliver rich alerts via email (smtplib), webhook (Slack/Discord formatted) or Telegram (HTML formatted messages with embedded relevance scores)
 </td>
 </tr>
 <tr>
@@ -317,6 +317,33 @@ curl -X POST http://127.0.0.1:8000/api/schedules \
   }'
 ```
 
+**Telegram support (new)**
+
+Create a bot with [@BotFather](https://t.me/botfather) on Telegram to obtain a `bot_token`. Get your chat ID by messaging the bot or adding it to a channel/group (use `@userinfobot` for personal chat ID). Set the environment variable:
+
+```bash
+export TELEGRAM_BOT_TOKEN="123456:ABC-DEF1234ghIkl-zyx57W2v1u123ew11"
+```
+
+Then create a scheduled job:
+
+```bash
+curl -X POST http://127.0.0.1:8000/api/schedules \
+  -H "Content-Type: application/json" \
+  -d '{
+    "name": "New Stripe coffee shops",
+    "tech": "Stripe",
+    "term": "coffee",
+    "interval_hours": 6,
+    "alert": {
+      "alert_type": "telegram",
+      "target": "123456789"
+    }
+  }'
+```
+
+The Telegram message uses HTML formatting with bold domains, embedded relevance scores (sorted descending), detected technologies, domain age and a short title preview when available. Only the top 8 results are included to respect message length limits.
+
 List jobs:
 
 ```bash
@@ -495,7 +522,11 @@ Key highlights retained from the previous table:
 - `build_query()`, `enrich_discovery_results()`, `interactive_discover()` and the new `wizard` + `bulk` CLI
 - The new per-engine cache lives in `DiscoveryStore` (TTL controlled by internal 24-hour constant; can be tuned via SQLite pruning logic).
 
-When using Docker the `docker-compose.yml` already sets the three most important paths; you only need to edit them if you want a different layout inside the container.
+**Telegram configuration (new)**
+- `TELEGRAM_BOT_TOKEN`: Bot token from @BotFather (required for `alert_type: "telegram"`)
+- `TELEGRAM_PARSE_MODE`: Defaults to `HTML` (supports bold, italic, links)
+
+When using Docker the `docker-compose.yml` already sets the three most important paths; you only need to edit them if you want a different layout inside the container. Add `TELEGRAM_BOT_TOKEN` to your `.env` or pass it to the container.
 
 ## 🧩 Architecture
 
@@ -514,7 +545,7 @@ flowchart TD
     Scheduler[scheduler.py<br/>AlertScheduler (APScheduler)] --> Store
     Scheduler --> Search
     Scheduler --> Detector
-    Scheduler --> Alerts[send_alert() — smtplib email or async webhook]
+    Scheduler --> Alerts[send_alert() — smtplib email or async webhook (Slack/Discord) or Telegram (HTML)]
     API --> Export[CSV/JSON StreamingResponse]
     LLM[Local Ollama] --> Dorks
     EXT[Browser Extension<br/>(extension/)] --> DETECT[Content script<br/>Wappalyzer-style detection]
@@ -553,7 +584,7 @@ The codebase separates concerns cleanly: `dorks.py` and `config.py` manage the c
 │   ├── search.py                  # SearchClient (async Google/Bing/DDG/Baidu/Yandex) + parse_results + bulk_process() + interactive_discover() + write_csv()
 │   ├── detector.py                # detect_technologies + TECH_SIGNATURES (now 180+ patterns) + async enrichment + relevance scoring
 │   ├── store.py                   # Persistent SQLite layer (DiscoveryStore) — now includes scheduled_jobs + get_tech_distribution() + get_total_unique_domains() with date-range and tech filters + indexes on domain and last_seen + per-engine query cache (24h TTL)
-│   ├── scheduler.py               # AlertScheduler, APScheduler integration, freshness detection + email/webhook delivery (new)
+│   ├── scheduler.py               # AlertScheduler, APScheduler integration, freshness detection + email/webhook/Telegram delivery (new)
 │   ├── api.py                     # /api/categories, /api/search (POST), /api/export, /api/history, /api/generate_dorks, /api/dorks, /api/schedules, /api/analytics (now accepts date_from/date_to/tech)
 │   └── web.py                     # UI routes serving Jinja2 templates with HTMX (now includes /schedules with live table, CRUD forms and partial HTML responses)
 ├── examples/
@@ -609,6 +640,14 @@ End-to-end tests for the full bulk CLI pipeline (argument parsing, dry-run simul
 - [x] Add interactive CLI mode (dork-scout wizard) using questionary for guided category/tech/term selection
 - [x] Add Chart.js histogram to analytics dashboard showing domain-age distribution with same live filter support
 - [x] Write end-to-end tests in test_search.py for full bulk CLI pipeline including dry-run and CSV output verification
+- [x] Add Telegram notification support to AlertScheduler with formatted messages and embedded relevance scores
+- [ ] Implement `dork-scout list` CLI command showing categories, techs and dork counts with optional JSON output
+- [ ] Add FastAPI middleware for security headers (CSP, HSTS, X-Content-Type-Options) and configurable CORS
+- [ ] Cache enriched metadata (domain age, SSL) in DiscoveryStore with 7-day TTL to reduce external API calls
+- [ ] Add `dork-scout stats` CLI subcommand that prints analytics summary (tech distribution, total domains) from the SQLite store
+- [ ] Write dedicated guide in docs/ for contributing new TECH_SIGNATURES with regex testing tips
+- [ ] Add configurable per-engine timeouts and custom User-Agent strings via config/env vars
+- [ ] Expand test_search.py with parametrized tests covering all webhook alert formatters (Slack/Discord/Teams)
 
 > 🤖 This roadmap is worked through continuously — ideas and PRs welcome!
 <!-- roadmap:end -->

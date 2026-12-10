@@ -9,6 +9,7 @@ and get_db_path() for the persistent SQLite store.
 Local LLM (Ollama) configuration for the dork generation helper is also
 defined here. New ALERT_CONFIG block supplies SMTP credentials (for
 email alerts) and webhook defaults used by the AlertScheduler.
+Telegram configuration has been added for bot-based HTML notifications.
 """
 
 import copy
@@ -162,6 +163,10 @@ ALERT_CONFIG: Dict[str, Any] = {
         "password": os.getenv("SMTP_PASSWORD", ""),
     },
     "webhook": {"timeout": 10.0},
+    "telegram": {
+        "bot_token": os.getenv("TELEGRAM_BOT_TOKEN", ""),
+        "parse_mode": os.getenv("TELEGRAM_PARSE_MODE", "HTML"),
+    },
 }
 
 BACKOFF_CONFIG: Dict[str, Any] = {
@@ -221,7 +226,17 @@ def get_backoff_config() -> Dict[str, Any]:
 
 
 def get_alert_config() -> Dict[str, Any]:
-    """Return the alert configuration dictionary containing SMTP settings
-    and webhook defaults used by AlertScheduler for email and HTTP alerts.
+    """Return the alert configuration dictionary containing SMTP settings,
+    webhook defaults and Telegram bot settings used by AlertScheduler for
+    email, webhook (Slack/Discord) and Telegram alerts.
     """
     return ALERT_CONFIG
+
+
+def get_telegram_config() -> Dict[str, Any]:
+    """Return Telegram-specific configuration (bot_token and parse_mode).
+    TELEGRAM_BOT_TOKEN environment variable must be set for Telegram
+    notifications to be sent. Target in AlertConfig is interpreted as
+    a Telegram chat_id.
+    """
+    return ALERT_CONFIG.get("telegram", {})
