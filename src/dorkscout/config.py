@@ -240,3 +240,60 @@ def get_telegram_config() -> Dict[str, Any]:
     a Telegram chat_id.
     """
     return ALERT_CONFIG.get("telegram", {})
+
+
+def get_security_headers() -> Dict[str, str]:
+    """Return dict of security headers (CSP, HSTS, X-Content-Type-Options)
+    injected by the FastAPI middleware on every response.
+
+    Overridable via environment variables:
+      - CSP_HEADER
+      - HSTS_HEADER
+      - X_CONTENT_TYPE_OPTIONS
+    The default CSP is tuned to support the Tailwind/HTMX/Chart.js CDNs
+    used by the UI while remaining reasonably strict.
+    """
+    return {
+        "Content-Security-Policy": os.getenv(
+            "CSP_HEADER",
+            (
+                "default-src 'self'; "
+                "script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net https://cdnjs.cloudflare.com; "
+                "style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; "
+                "img-src 'self' data: https:; "
+                "connect-src 'self'; "
+                "frame-ancestors 'none';"
+            ),
+        ),
+        "Strict-Transport-Security": os.getenv(
+            "HSTS_HEADER", "max-age=31536000; includeSubDomains"
+        ),
+        "X-Content-Type-Options": os.getenv(
+            "X_CONTENT_TYPE_OPTIONS", "nosniff"
+        ),
+    }
+
+
+def get_cors_config() -> Dict[str, Any]:
+    """Return configuration kwargs for FastAPI's CORSMiddleware.
+
+    By default allows all origins (convenient for self-hosting and the
+    browser extension). To tighten, set CORS_ALLOW_ORIGINS to a
+    comma-separated list (e.g. "https://example.com") and optionally
+    CORS_ALLOW_CREDENTIALS=true (incompatible with wildcard origins).
+    """
+    origins_env = os.getenv("CORS_ALLOW_ORIGINS", "*")
+    if origins_env == "*":
+        allow_origins = ["*"]
+        allow_credentials = False
+    else:
+        allow_origins = [o.strip() for o in origins_env.split(",") if o.strip()]
+        allow_credentials = os.getenv(
+            "CORS_ALLOW_CREDENTIALS", "false"
+        ).lower() in ("true", "1", "yes")
+    return {
+        "allow_origins": allow_origins,
+        "allow_credentials": allow_credentials,
+        "allow_methods": ["*"],
+        "allow_headers": ["*"],
+    }

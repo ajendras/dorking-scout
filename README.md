@@ -662,7 +662,7 @@ End-to-end tests for the full bulk CLI pipeline (argument parsing, dry-run simul
 - [x] Write end-to-end tests in test_search.py for full bulk CLI pipeline including dry-run and CSV output verification
 - [x] Add Telegram notification support to AlertScheduler with formatted messages and embedded relevance scores
 - [x] Implement `dork-scout list` CLI command showing categories, techs and dork counts with optional JSON output
-- [ ] Add FastAPI middleware for security headers (CSP, HSTS, X-Content-Type-Options) and configurable CORS
+- [x] Add FastAPI middleware for security headers (CSP, HSTS, X-Content-Type-Options) and configurable CORS
 - [ ] Cache enriched metadata (domain age, SSL) in DiscoveryStore with 7-day TTL to reduce external API calls
 - [ ] Add `dork-scout stats` CLI subcommand that prints analytics summary (tech distribution, total domains) from the SQLite store
 - [ ] Write dedicated guide in docs/ for contributing new TECH_SIGNATURES with regex testing tips
