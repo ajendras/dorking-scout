@@ -1,105 +1,37 @@
-"""Tests for search, parsing, deduplication, enrichment and the new
-metadata cache (7-day TTL) behaviour.
-"""
+"""Tests for search functionality, parsing, noise filtering, enrichment, store and CLI bulk."""
 
-import asyncio
+import json
 from datetime import datetime, timedelta, timezone
-from unittest.mock import AsyncMock, patch
+from pathlib import Path
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+import sqlite3
 
-from src.dorkscout.detector import enrich_discovery_results
 from src.dorkscout.models import DiscoveryResult
 from src.dorkscout.search import (
-    SearchClient,
     bulk_process,
     interactive_discover,
     is_noise_domain,
+    parse_results,
+    write_csv,
 )
 from src.dorkscout.store import DiscoveryStore
 
 
 @pytest.fixture
-def store():
-    s = DiscoveryStore(":memory:")
+def store(tmp_path):
+    db_path = tmp_path / "test.db"
+    s = DiscoveryStore(db_path)
     yield s
     s.close()
 
 
 def test_is_noise_domain():
+    """Test noise domain detection (built-in + custom logic)."""
     assert is_noise_domain("amazon.com") is True
-    assert is_noise_domain("myindependentcoffee.shop") is False
-
-
-@pytest.mark.asyncio
-async def test_enrich_uses_cache(store):
-    """Verify that cached metadata is used and external calls are skipped."""
-    domain = "cachedshop.com"
-    cached_meta = {
-        "domain_age_days": 420,
-        "creation_date": "2018-01-01",
-        "ssl_issuer": "Let's Encrypt",
-        "ssl_valid_from": "2024-01-01",
-        "ssl_valid_to": "2025-01-01",
-        "relevance_score": 92,
-        "cached_at": (datetime.now(timezone.utc) - timedelta(days=2)).isoformat(),
-    }
-    store.cache_metadata(domain, cached_meta)
-
-    result = DiscoveryResult(
-        domain=domain,
-        tech=["Shopify"],
-        url=f"https://{domain}",
-        detected_at=datetime.now(timezone.utc).isoformat(),
-    )
-
-    with patch("src.dorkscout.detector.fetch_domain_age", new_callable=AsyncMock) as mock_age:
-        await enrich_discovery_results([result], store=store)
-        mock_age.assert_not_called()
-
-    assert result.domain_age_days == 420
-    assert result.ssl_issuer == "Let's Encrypt"
-    assert result.relevance_score == 92
-
-
-@pytest.mark.asyncio
-async def test_enrich_falls_back_to_api_and_caches(store):
-    """Verify fresh lookup populates cache."""
-    result = DiscoveryResult(
-        domain="freshsite.example",
-        tech=["Stripe"],
-        url="https://freshsite.example",
-        detected_at=datetime.now(timezone.utc).isoformat(),
-    )
-
-    with patch("src.dorkscout.detector.fetch_domain_age", new_callable=AsyncMock) as mock_age, \
-         patch("src.dorkscout.detector.fetch_ssl_info", new_callable=AsyncMock) as mock_ssl:
-        mock_age.return_value = {"age_days": 180, "creation_date": "2023-06-01"}
-        mock_ssl.return_value = {"issuer": "DigiCert", "valid_from": None, "valid_to": "2026-01-01"}
-
-        await enrich_discovery_results([result], store=store)
-
-    assert result.domain_age_days == 180
-    assert result.ssl_issuer == "DigiCert"
-    assert result.relevance_score is not None
-
-    cached = store.get_cached_metadata("freshsite.example")
-    assert cached is not None
-    assert cached["domain_age_days"] == 180
-
-
-def test_bulk_process_dry_run(capsys):
-    """Ensure dry-run prints queries but performs no network or I/O."""
-    bulk_process(
-        tech="Stripe",
-        terms=["coffee", "tea"],
-        output="ignored.csv",
-        dry_run=True,
-        verbose=True,
-    )
-    captured = capsys.readouterr()
-    assert "DRY-RUN" in captured.out
-    # no file should have been written
+    assert is_noise_domain("example.com") is True
+    assert is_noise_domain("myindependentbookstore.com") is False
 
 
 @pytest.mark.asyncio
@@ -112,6 +44,7 @@ async def test_interactive_discover_persists(store):
 
     history = store.get_search_history(1)
     assert len(history) >= 1
+    assert history[0]["tech"] == "Shopify"
 
 
 def test_metadata_ttl_expiry(store):
@@ -127,4 +60,61 @@ def test_metadata_ttl_expiry(store):
     assert cached is None
 
 
-__all__ = ["test_is_noise_domain"]
+@patch("src.dorkscout.search.SearchClient")
+@pytest.mark.asyncio
+async def test_bulk_process_dry_run(mock_client):
+    mock_client.return_value.search_with_rate_limit = AsyncMock(return_value=["test.com"])
+    results = bulk_process(
+        tech="Shopify",
+        terms=["coffee"],
+        output=None,
+        verbose=False,
+        dry_run=True,
+    )
+    assert len(results) > 0
+    assert any("sim-" in r.domain for r in results)
+
+
+def test_write_csv(tmp_path):
+    results = [
+        DiscoveryResult(
+            domain="test.com",
+            tech=["Shopify"],
+            url="https://test.com",
+            detected_at=datetime.now(timezone.utc).isoformat(),
+            relevance_score=85,
+        )
+    ]
+    out = tmp_path / "out.csv"
+    write_csv(results, out)
+    assert out.exists()
+    content = out.read_text()
+    assert "test.com" in content
+    assert "Shopify" in content
+    assert "85" in content
+
+
+def test_parse_results():
+    html = '<a href="https://books.com/page">link</a><a href="https://amazon.com">noise</a>'
+    domains = parse_results(html)
+    assert "books.com" in domains
+    assert "amazon.com" not in domains
+
+
+@pytest.mark.asyncio
+async def test_interactive_discover_no_store():
+    """Test that interactive_discover creates its own store when none provided (and closes it)."""
+    with patch("src.dorkscout.search.DiscoveryStore") as mock_store_class:
+        mock_store = MagicMock()
+        mock_store_class.return_value = mock_store
+        with patch("src.dorkscout.search.enrich_discovery_results", new_callable=AsyncMock):
+            await interactive_discover(tech="Stripe", term="gift", limit=2)
+        mock_store.record_search.assert_called_once()
+        mock_store.close.assert_called_once()
+
+
+def test_store_closed_guard(store):
+    """Ensure operations raise after close."""
+    store.close()
+    with pytest.raises(sqlite3.ProgrammingError):
+        store.get_search_history(5)

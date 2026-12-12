@@ -63,6 +63,13 @@ DEFAULT_DORK_DB: Dict[str, Any] = {
         "PayPal": "payment_gateways",
         "Shopify": "platforms",
         "WooCommerce": "platforms",
+        "BigCommerce": "platforms",
+        "Magento": "platforms",
+        "PrestaShop": "platforms",
+        "Books": "niches",
+        "Shoes": "niches",
+        "Reports": "documents",
+        "GiftCards": "niches",
     },
     "dorks": {
         "Stripe": [
@@ -89,6 +96,70 @@ DEFAULT_DORK_DB: Dict[str, Any] = {
                 "pattern": 'inurl:"woocommerce" OR "powered by woocommerce"',
                 "engine": "google",
                 "category": "platforms",
+            },
+        ],
+        "BigCommerce": [
+            {
+                "pattern": '"powered by bigcommerce" OR ".bigcommerce.com"',
+                "engine": "google",
+                "category": "platforms",
+            },
+            {
+                "pattern": 'inurl:bigcommerce checkout',
+                "engine": "bing",
+                "category": "platforms",
+            },
+        ],
+        "Magento": [
+            {
+                "pattern": '"powered by magento" OR "mage-*"',
+                "engine": "google",
+                "category": "platforms",
+            },
+        ],
+        "PrestaShop": [
+            {
+                "pattern": '"prestashop" OR "powered by prestashop"',
+                "engine": "google",
+                "category": "platforms",
+            },
+        ],
+        "Books": [
+            {
+                "pattern": '"books" ("powered by shopify" OR "myshopify.com" OR woocommerce)',
+                "engine": "google",
+                "category": "niches",
+            },
+        ],
+        "Shoes": [
+            {
+                "pattern": '"shoes" ("powered by shopify" OR "myshopify.com")',
+                "engine": "google",
+                "category": "niches",
+            },
+        ],
+        "Reports": [
+            {
+                "pattern": 'filetype:pdf intitle:"annual report" OR "financial report"',
+                "engine": "google",
+                "category": "documents",
+            },
+            {
+                "pattern": 'intitle:"board report" filetype:pdf',
+                "engine": "bing",
+                "category": "documents",
+            },
+            {
+                "pattern": 'inurl:reports filetype:pdf',
+                "engine": "google",
+                "category": "documents",
+            },
+        ],
+        "GiftCards": [
+            {
+                "pattern": '"gift card" ("powered by stripe" OR shopify)',
+                "engine": "google",
+                "category": "niches",
             },
         ],
     },
@@ -187,6 +258,20 @@ BIG_BRAND_KEYWORDS: Set[str] = {
     "bestbuy",
 }
 
+NOISE_DOMAINS: Set[str] = {
+    "amazon.com",
+    "ebay.com",
+    "etsy.com",
+    "alibaba.com",
+    "walmart.com",
+    "target.com",
+    "bestbuy.com",
+    "example.com",
+    "test.com",
+    "domain.com",
+    "localhost",
+}
+
 
 def get_search_engines() -> List[str]:
     """Return list of enabled search engines."""
@@ -194,14 +279,20 @@ def get_search_engines() -> List[str]:
 
 
 def get_noise_domains() -> Set[str]:
-    """Load custom noise blocklist or return empty set."""
+    """Load custom noise blocklist from file (merged with built-in NOISE_DOMAINS)."""
+    built_in = NOISE_DOMAINS.copy()
     if NOISE_BLOCKLIST_PATH.exists():
         try:
             with open(NOISE_BLOCKLIST_PATH, encoding="utf-8") as f:
-                return {line.strip().lower() for line in f if line.strip() and not line.startswith("#")}
+                custom = {
+                    line.strip().lower()
+                    for line in f
+                    if line.strip() and not line.startswith("#")
+                }
+                built_in |= custom
         except Exception:
             pass
-    return set()
+    return built_in
 
 
 __all__ = [
@@ -218,4 +309,5 @@ __all__ = [
     "get_search_engines",
     "get_noise_domains",
     "METADATA_TTL_DAYS",
+    "NOISE_DOMAINS",
 ]
