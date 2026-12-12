@@ -156,12 +156,13 @@ async def perform_search(
             results.append(result)
 
         # Enrich top results with domain age (Wayback CDX) and SSL cert metadata (crt.sh)
-        # This is best-effort and limited to keep the endpoint fast
-        await enrich_discovery_results(results)
+        # This is best-effort and limited to keep the endpoint fast.
+        # The store is now passed so the new 7-day metadata cache is used.
+        store: DiscoveryStore = request.app.state.store
+        await enrich_discovery_results(results, store=store)
 
         # Persist to SQLite store (non-fatal if it fails)
         try:
-            store: DiscoveryStore = request.app.state.store
             primary_query = queries_used[0] if queries_used else ""
             store.record_search(
                 query=primary_query,
@@ -240,8 +241,11 @@ async def export_results(
             )
             results.append(result)
 
-        # Enrich a few results for richer export (free sources)
-        await enrich_discovery_results(results[:5])
+        # Enrich a few results for richer export (free sources). The store
+        # is instantiated here so the metadata cache (7-day TTL) can be used.
+        store = DiscoveryStore()
+        await enrich_discovery_results(results[:5], store=store)
+        store.close()
 
         timestamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M")
 

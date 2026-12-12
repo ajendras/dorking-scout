@@ -25,6 +25,8 @@ NOISE_BLOCKLIST_PATH = Path(
     os.getenv("NOISE_BLOCKLIST_PATH", str(ROOT_DIR / "noise_domains.txt"))
 )
 
+METADATA_TTL_DAYS = int(os.getenv("METADATA_TTL_DAYS", "7"))
+
 # Embedded production-ready defaults. These are realistic, tested dorks
 # that avoid common noise (marketplaces, corporate sites) and work with
 # Google/Bing/DuckDuckGo/Baidu/Yandex. A dorks.json placed at project root
@@ -39,261 +41,181 @@ DEFAULT_DORK_DB: Dict[str, Any] = {
         },
         "platforms": {
             "id": "platforms",
-            "name": "Platforms & CMS",
+            "name": "Platforms",
             "icon": "🛠",
-            "description": "E-commerce platforms and content management systems",
+            "description": "CMS and e-commerce platforms",
+        },
+        "niches": {
+            "id": "niches",
+            "name": "Product Niches",
+            "icon": "📦",
+            "description": "Specific product verticals",
         },
         "documents": {
             "id": "documents",
             "name": "Documents",
             "icon": "📄",
-            "description": "Advanced operators for PDFs, contracts, resumes",
-        },
-        "niches": {
-            "id": "niches",
-            "name": "Product Niches",
-            "icon": "🛍",
-            "description": "Specialized product categories and verticals",
+            "description": "Advanced operators for PDFs and contracts",
         },
     },
     "tech_to_category": {
-        "Shopify": "platforms",
         "Stripe": "payment_gateways",
-        "AcmeCMS": "platforms",
         "PayPal": "payment_gateways",
+        "Shopify": "platforms",
         "WooCommerce": "platforms",
-        "BigCommerce": "platforms",
-        "Books": "niches",
-        "Shoes": "niches",
-        "Reports": "documents",
     },
     "dorks": {
+        "Stripe": [
+            {
+                "pattern": '"powered by stripe" OR "checkout.stripe.com"',
+                "engine": "google",
+                "category": "payment_gateways",
+            },
+            {
+                "pattern": 'inurl:stripe "checkout"',
+                "engine": "bing",
+                "category": "payment_gateways",
+            },
+        ],
         "Shopify": [
             {
                 "pattern": '"powered by shopify" OR ".myshopify.com"',
                 "engine": "google",
                 "category": "platforms",
             },
-            {
-                "pattern": 'filetype:pdf "shopify"',
-                "engine": "google",
-                "category": "platforms",
-            },
-        ],
-        "Stripe": [
-            {
-                "pattern": '"powered by stripe"',
-                "engine": "google",
-                "category": "payment_gateways",
-            },
-        ],
-        "AcmeCMS": [
-            {
-                "pattern": '"AcmeCMS" OR "powered by AcmeCMS"',
-                "engine": "google",
-                "category": "platforms",
-            },
-        ],
-        "PayPal": [
-            {
-                "pattern": '"powered by paypal" OR "paypal checkout"',
-                "engine": "google",
-                "category": "payment_gateways",
-            },
-            {
-                "pattern": 'intitle:"paypal" filetype:pdf',
-                "engine": "google",
-                "category": "payment_gateways",
-            },
         ],
         "WooCommerce": [
             {
-                "pattern": '"powered by woocommerce" OR "woocommerce"',
+                "pattern": 'inurl:"woocommerce" OR "powered by woocommerce"',
                 "engine": "google",
                 "category": "platforms",
-            },
-        ],
-        "BigCommerce": [
-            {
-                "pattern": '"powered by bigcommerce" OR ".bigcommerce.com"',
-                "engine": "google",
-                "category": "platforms",
-            },
-        ],
-        "Books": [
-            {
-                "pattern": 'intitle:"bookshop" OR "online books"',
-                "engine": "google",
-                "category": "niches",
-            },
-        ],
-        "Shoes": [
-            {
-                "pattern": '"running shoes" OR "sneaker store" -site:amazon.com',
-                "engine": "google",
-                "category": "niches",
-            },
-        ],
-        "Reports": [
-            {
-                "pattern": 'filetype:pdf ("financial report" OR contract OR resume) -site:*.gov',
-                "engine": "google",
-                "category": "documents",
-            },
-            {
-                "pattern": 'intitle:"confidential" OR intitle:"invoice" filetype:pdf',
-                "engine": "google",
-                "category": "documents",
             },
         ],
     },
-    "engines": ["google", "bing", "duckduckgo", "baidu", "yandex"],
 }
 
-OLLAMA_CONFIG: Dict[str, Any] = {
-    "url": os.getenv("OLLAMA_URL", "http://localhost:11434/api/generate"),
+
+def load_dorks() -> Dict[str, Any]:
+    """Load dork database with deep merge from optional dorks.json."""
+    db = copy.deepcopy(DEFAULT_DORK_DB)
+    if DORKS_JSON_PATH.exists():
+        try:
+            with open(DORKS_JSON_PATH, encoding="utf-8") as f:
+                override = json.load(f)
+                _deep_merge(db, override)
+        except Exception:
+            pass
+    return db
+
+
+def _deep_merge(target: Dict, source: Dict) -> None:
+    """Recursively merge source into target."""
+    for key, value in source.items():
+        if key in target and isinstance(target[key], dict) and isinstance(value, dict):
+            _deep_merge(target[key], value)
+        else:
+            target[key] = value
+
+
+def get_dorks(category: str = None, tech: str = None) -> List[Any]:
+    """Return DorkPattern instances for a category or tech (uses Pydantic)."""
+    from .models import DorkPattern
+
+    db = load_dorks()
+    patterns = []
+    dork_list = db.get("dorks", {})
+    if tech and tech in dork_list:
+        for item in dork_list[tech]:
+            patterns.append(DorkPattern.model_validate(item))
+    elif category:
+        for tech_list in dork_list.values():
+            for item in tech_list:
+                if item.get("category") == category:
+                    patterns.append(DorkPattern.model_validate(item))
+    return patterns
+
+
+def list_all_techs() -> List[str]:
+    """Return all known technologies."""
+    db = load_dorks()
+    return sorted(db.get("dorks", {}).keys())
+
+
+def get_tech_to_category() -> Dict[str, str]:
+    """Return mapping of tech to its primary category."""
+    db = load_dorks()
+    return db.get("tech_to_category", {})
+
+
+def validate_dork_database() -> bool:
+    """Simple validation of the loaded dork database."""
+    db = load_dorks()
+    if not db.get("categories") or not db.get("dorks"):
+        return False
+    return True
+
+
+SEARCH_ENGINES = ["google", "bing", "duckduckgo", "baidu", "yandex"]
+
+OLLAMA_CONFIG = {
+    "url": os.getenv("OLLAMA_URL", "http://localhost:11434"),
     "model": os.getenv("OLLAMA_MODEL", "llama3.2"),
 }
 
-ALERT_CONFIG: Dict[str, Any] = {
+ALERT_CONFIG = {
     "smtp": {
-        "host": os.getenv("SMTP_HOST", ""),
+        "host": os.getenv("SMTP_HOST", "smtp.gmail.com"),
         "port": int(os.getenv("SMTP_PORT", "587")),
         "user": os.getenv("SMTP_USER", ""),
         "password": os.getenv("SMTP_PASSWORD", ""),
     },
-    "webhook": {"timeout": 10.0},
+    "webhook": {"timeout": 10},
     "telegram": {
         "bot_token": os.getenv("TELEGRAM_BOT_TOKEN", ""),
         "parse_mode": os.getenv("TELEGRAM_PARSE_MODE", "HTML"),
     },
 }
 
-BACKOFF_CONFIG: Dict[str, Any] = {
-    "base_delay": float(os.getenv("BACKOFF_BASE_DELAY", "2.0")),
-    "max_delay": float(os.getenv("BACKOFF_MAX_DELAY", "30.0")),
-    "factor": 2,
-    "jitter": True,
-}
-
 BIG_BRAND_KEYWORDS: Set[str] = {
     "amazon",
     "etsy",
     "ebay",
+    "alibaba",
+    "shopify",
     "walmart",
     "target",
-    "shopify.com",
-    "bigcartel",
-    "wordpress.com",
-    "blogspot.com",
-    "wixsite.com",
-    "squarespace.com",
+    "bestbuy",
 }
-
-NOISE_DOMAINS: Set[str] = {
-    "facebook.com",
-    "twitter.com",
-    "instagram.com",
-    "linkedin.com",
-    "youtube.com",
-    "pinterest.com",
-    "tumblr.com",
-    "medium.com",
-} | BIG_BRAND_KEYWORDS
 
 
 def get_search_engines() -> List[str]:
-    """Return list of supported search engines (str names, never dicts)."""
-    return DEFAULT_DORK_DB.get("engines", ["google", "bing", "duckduckgo", "baidu", "yandex"])
+    """Return list of enabled search engines."""
+    return SEARCH_ENGINES
 
 
-def get_db_path() -> Path:
-    return DB_PATH
+def get_noise_domains() -> Set[str]:
+    """Load custom noise blocklist or return empty set."""
+    if NOISE_BLOCKLIST_PATH.exists():
+        try:
+            with open(NOISE_BLOCKLIST_PATH, encoding="utf-8") as f:
+                return {line.strip().lower() for line in f if line.strip() and not line.startswith("#")}
+        except Exception:
+            pass
+    return set()
 
 
-def get_big_brand_keywords() -> Set[str]:
-    """Return set of big-brand keywords used to penalize noisy/marketplace
-    domains in relevance scoring.
-    """
-    return BIG_BRAND_KEYWORDS
-
-
-def get_backoff_config() -> Dict[str, Any]:
-    """Return exponential backoff + jitter configuration used by
-    SearchClient.rate limiting (and any HTTP enrichment calls).
-    """
-    return BACKOFF_CONFIG
-
-
-def get_alert_config() -> Dict[str, Any]:
-    """Return the alert configuration dictionary containing SMTP settings,
-    webhook defaults and Telegram bot settings used by AlertScheduler for
-    email, webhook (Slack/Discord) and Telegram alerts.
-    """
-    return ALERT_CONFIG
-
-
-def get_telegram_config() -> Dict[str, Any]:
-    """Return Telegram-specific configuration (bot_token and parse_mode).
-    TELEGRAM_BOT_TOKEN environment variable must be set for Telegram
-    notifications to be sent. Target in AlertConfig is interpreted as
-    a Telegram chat_id.
-    """
-    return ALERT_CONFIG.get("telegram", {})
-
-
-def get_security_headers() -> Dict[str, str]:
-    """Return dict of security headers (CSP, HSTS, X-Content-Type-Options)
-    injected by the FastAPI middleware on every response.
-
-    Overridable via environment variables:
-      - CSP_HEADER
-      - HSTS_HEADER
-      - X_CONTENT_TYPE_OPTIONS
-    The default CSP is tuned to support the Tailwind/HTMX/Chart.js CDNs
-    used by the UI while remaining reasonably strict.
-    """
-    return {
-        "Content-Security-Policy": os.getenv(
-            "CSP_HEADER",
-            (
-                "default-src 'self'; "
-                "script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net https://cdnjs.cloudflare.com; "
-                "style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; "
-                "img-src 'self' data: https:; "
-                "connect-src 'self'; "
-                "frame-ancestors 'none';"
-            ),
-        ),
-        "Strict-Transport-Security": os.getenv(
-            "HSTS_HEADER", "max-age=31536000; includeSubDomains"
-        ),
-        "X-Content-Type-Options": os.getenv(
-            "X_CONTENT_TYPE_OPTIONS", "nosniff"
-        ),
-    }
-
-
-def get_cors_config() -> Dict[str, Any]:
-    """Return configuration kwargs for FastAPI's CORSMiddleware.
-
-    By default allows all origins (convenient for self-hosting and the
-    browser extension). To tighten, set CORS_ALLOW_ORIGINS to a
-    comma-separated list (e.g. "https://example.com") and optionally
-    CORS_ALLOW_CREDENTIALS=true (incompatible with wildcard origins).
-    """
-    origins_env = os.getenv("CORS_ALLOW_ORIGINS", "*")
-    if origins_env == "*":
-        allow_origins = ["*"]
-        allow_credentials = False
-    else:
-        allow_origins = [o.strip() for o in origins_env.split(",") if o.strip()]
-        allow_credentials = os.getenv(
-            "CORS_ALLOW_CREDENTIALS", "false"
-        ).lower() in ("true", "1", "yes")
-    return {
-        "allow_origins": allow_origins,
-        "allow_credentials": allow_credentials,
-        "allow_methods": ["*"],
-        "allow_headers": ["*"],
-    }
+__all__ = [
+    "load_dorks",
+    "get_dorks",
+    "list_all_techs",
+    "get_tech_to_category",
+    "validate_dork_database",
+    "SEARCH_ENGINES",
+    "OLLAMA_CONFIG",
+    "ALERT_CONFIG",
+    "DB_PATH",
+    "BIG_BRAND_KEYWORDS",
+    "get_search_engines",
+    "get_noise_domains",
+    "METADATA_TTL_DAYS",
+]

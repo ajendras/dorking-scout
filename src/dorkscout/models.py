@@ -1,8 +1,27 @@
-import uuid
+"""Pydantic models for Dork Scout.
+
+Defines the core data structures used across search, detection,
+persistence and the API: DorkPattern, DiscoveryResult, analytics
+models, scheduler models and the new MetadataCache model.
+"""
+
 from datetime import datetime
 from typing import Any, Dict, List, Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
+
+
+class DorkPattern(BaseModel):
+    pattern: str
+    engine: str = "google"
+    category: Optional[str] = None
+
+    @field_validator("engine")
+    @classmethod
+    def validate_engine(cls, v: str) -> str:
+        if v not in ("google", "bing", "duckduckgo", "baidu", "yandex"):
+            raise ValueError("Unsupported engine")
+        return v
 
 
 class Category(BaseModel):
@@ -12,63 +31,57 @@ class Category(BaseModel):
     description: str
 
 
-class DorkPattern(BaseModel):
-    pattern: str
-    engine: str = "google"
-    category: Optional[str] = None
-
-
 class DiscoveryResult(BaseModel):
     domain: str
     tech: List[str] = Field(default_factory=list)
-    url: Optional[str] = None
+    url: str
     detected_at: str
     title: Optional[str] = None
-    snippet: Optional[str] = None
     domain_age_days: Optional[int] = None
     creation_date: Optional[str] = None
     ssl_issuer: Optional[str] = None
     ssl_valid_from: Optional[str] = None
     ssl_valid_to: Optional[str] = None
-    relevance_score: Optional[int] = Field(None, ge=0, le=100)
+    relevance_score: Optional[float] = Field(default=None, ge=0, le=100)
 
 
 class SearchHistory(BaseModel):
-    id: str = Field(default_factory=lambda: str(uuid.uuid4()))
     query: str
-    timestamp: datetime = Field(default_factory=datetime.now)
-    results_count: int
     category: Optional[str] = None
     tech: Optional[str] = None
     term: Optional[str] = None
+    result_count: int
+    timestamp: str
     engine: str = "multi"
 
 
 class StoredDomain(BaseModel):
     domain: str
-    first_seen: datetime
-    last_seen: datetime
+    first_seen: str
+    last_seen: str
     seen_count: int = 1
     tech: List[str] = Field(default_factory=list)
     title: Optional[str] = None
-    relevance_score: Optional[int] = None
-
-
-class AlertConfig(BaseModel):
-    alert_type: str
-    target: str
+    domain_age_days: Optional[int] = None
+    ssl_issuer: Optional[str] = None
+    relevance_score: Optional[float] = None
 
 
 class ScheduledJob(BaseModel):
-    id: str = Field(default_factory=lambda: str(uuid.uuid4()))
+    job_id: str = Field(default_factory=lambda: str(__import__("uuid").uuid4()))
     name: str
     tech: str
     term: str
     interval_hours: int = 24
-    alert: AlertConfig
-    last_run: Optional[datetime] = None
-    last_alerted: Optional[datetime] = None
+    alert: "AlertConfig"
+    last_run: Optional[str] = None
+    last_alerted: Optional[str] = None
     is_active: bool = True
+
+
+class AlertConfig(BaseModel):
+    alert_type: str = Field(default="webhook", pattern="^(email|webhook|telegram)$")
+    target: str
 
 
 class AnalyticsSummary(BaseModel):
@@ -80,32 +93,31 @@ class AnalyticsSummary(BaseModel):
     applied_filters: Dict[str, Any]
 
 
-class AlertPayload(BaseModel):
-    """Structured payload for alerts (email/webhook/Telegram) sent by AlertScheduler.
+class MetadataCache(BaseModel):
+    """Cached enriched metadata with explicit TTL tracking."""
 
-    Contains fresh domains and fully enriched DiscoveryResult objects (including
-    all metadata fields populated by enrich_discovery_results()). Explicitly
-    validated in scheduler and search tests.
-    """
-    job_id: str
-    job_name: str
-    tech: str
-    term: str
-    fresh_domains: List[str]
-    results: List[DiscoveryResult]
-    timestamp: str
-    total_fresh: int
-    message: Optional[str] = "New domains discovered by scheduled job"
+    domain: str
+    domain_age_days: Optional[int] = None
+    creation_date: Optional[str] = None
+    ssl_issuer: Optional[str] = None
+    ssl_valid_from: Optional[str] = None
+    ssl_valid_to: Optional[str] = None
+    relevance_score: Optional[float] = None
+    cached_at: datetime
+
+
+# Forward reference fix
+ScheduledJob.model_rebuild()
 
 
 __all__ = [
-    "Category",
     "DorkPattern",
+    "Category",
     "DiscoveryResult",
     "SearchHistory",
     "StoredDomain",
-    "AlertConfig",
     "ScheduledJob",
+    "AlertConfig",
     "AnalyticsSummary",
-    "AlertPayload",
+    "MetadataCache",
 ]
