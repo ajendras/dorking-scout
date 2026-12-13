@@ -1,131 +1,196 @@
-"""Main module for Dork Scout.
+"""Main entrypoint for Dork Scout.
 
-Defines the FastAPI application factory, lifecycle hooks that wire the
-DiscoveryStore and AlertScheduler, and a Typer-based CLI with list,
-bulk, wizard and serve subcommands. The import of get_dork_summary
-(and related helpers) has been corrected to pull from dorks.py.
+Provides the Typer CLI with subcommands (serve, bulk, list, wizard, stats)
+and the FastAPI app factory that wires the store, scheduler and routers.
 """
 
 import asyncio
 import json
+from datetime import datetime
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import List, Optional
 
 import typer
 import uvicorn
 from fastapi import FastAPI
-from fastapi.middleware.cors import CORSMiddleware
 
 from .api import router as api_router
-from .config import ALERT_CONFIG, DB_PATH
+from .config import DB_PATH
 from .dorks import (
     get_category_choices,
     get_dork_summary,
     get_tech_choices_for_category,
 )
-from .models import DiscoveryResult
 from .scheduler import AlertScheduler
-from .search import bulk_process, interactive_discover
+from .search import bulk_process, interactive_discover, write_csv
 from .store import DiscoveryStore
-from .web import router as web_router
+from .web import create_web_app
 
-app = FastAPI(
-    title="Dork Scout",
-    description=(
-        "Discover unique websites by tech stack, payment gateway "
-        "or product niche using curated search dorks"
-    ),
-    version="0.1.0",
-)
-
-app.include_router(api_router)
-app.include_router(web_router)
-
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
-
-
-@app.on_event("startup")
-def on_startup() -> None:
-    """Initialize persistent store and background scheduler."""
-    store = DiscoveryStore(db_path=DB_PATH)
-    app.state.store = store
-    scheduler = AlertScheduler(store=store, alert_config=ALERT_CONFIG)
-    app.state.scheduler = scheduler
-    scheduler.start()
-
-
-@app.on_event("shutdown")
-def on_shutdown() -> None:
-    """Clean shutdown of the scheduler."""
-    scheduler: Optional[AlertScheduler] = getattr(
-        app.state, "scheduler", None
-    )
-    if scheduler:
-        scheduler.shutdown()
-
-
-# CLI
-cli = typer.Typer(
+app = typer.Typer(
     name="dork-scout",
-    help="Scout the web with precision using curated dorks.",
+    help="Discover unique websites by tech stack, payment gateway or product niche using curated search dorks.",
     add_completion=False,
 )
 
 
-@cli.command("list")
-def list_cmd(
+def create_app() -> FastAPI:
+    """Factory to create configured FastAPI application with store and scheduler."""
+    fastapi_app = FastAPI(
+        title="Dork Scout",
+        description="Discover unique websites by tech stack, payment gateway or product niche using curated search dorks",
+        version="0.1.0",
+    )
+    fastapi_app.include_router(api_router)
+
+    from .web import router as web_router
+
+    fastapi_app.include_router(web_router)
+
+    store = DiscoveryStore(db_path=DB_PATH)
+    fastapi_app.state.store = store
+
+    scheduler = AlertScheduler(store=store)
+    fastapi_app.state.scheduler = scheduler
+
+    @fastapi_app.on_event("startup")
+    async def startup_event():
+        scheduler.start()
+
+    @fastapi_app.on_event("shutdown")
+    async def shutdown_event():
+        scheduler.shutdown()
+        store.close()
+
+    return fastapi_app
+
+
+@app.command()
+def serve(
+    host: str = typer.Option("127.0.0.1", "--host", help="Host to bind to"),
+    port: int = typer.Option(8000, "--port", help="Port to listen on"),
+    reload: bool = typer.Option(False, "--reload", help="Enable auto-reload"),
+):
+    """Start the FastAPI web server with UI, API and background scheduler."""
+    uvicorn.run(
+        "dorkscout.main:create_app",
+        host=host,
+        port=port,
+        reload=reload,
+        factory=True,
+    )
+
+
+@app.command()
+def list(
     json_output: bool = typer.Option(
-        False, "--json", "-j", help="Output as JSON for scripting"
+        False, "--json", "-j", help="Output as JSON"
     ),
-) -> None:
-    """List all categories with their technologies and dork counts."""
-    summary: Dict[str, Any] = get_dork_summary()
+):
+    """List all categories with their technologies and associated dork counts."""
+    summary = get_dork_summary()
     if json_output:
         print(json.dumps(summary, indent=2))
         return
-    print("\nDork Scout Catalog\n" + "=" * 50)
-    for cat_id, info in summary.items():
-        print(f"• {info.get('name', cat_id.title())}")
-        print(f"  Technologies : {info.get('tech_count', 0)}")
-        print(f"  Dork patterns: {info.get('dork_count', 0)}")
+    for entry in summary:
+        print(
+            f"{entry.get('icon', '•')} {entry['name']} — "
+            f"{entry.get('tech_count', 0)} techs, "
+            f"{entry.get('dork_count', 0)} dorks"
+        )
+        for tech, count in entry.get("technologies", {}).items():
+            print(f"   • {tech} ({count} dorks)")
         print()
 
 
-@cli.command()
+@app.command()
+def stats(
+    json_output: bool = typer.Option(
+        False, "--json", "-j", help="Output as JSON"
+    ),
+    db_path: Optional[Path] = typer.Option(
+        None, "--db", help="Path to SQLite database"
+    ),
+):
+    """Print analytics summary (tech distribution, total domains) from the SQLite store.
+
+    Uses the same aggregation methods as the /api/analytics endpoint.
+    """
+    store = DiscoveryStore(db_path=db_path or DB_PATH)
+    try:
+        total_domains = store.get_total_unique_domains()
+        tech_distribution = store.get_tech_distribution()
+
+        top_techs = sorted(
+            [
+                {"tech": tech, "count": count}
+                for tech, count in tech_distribution.items()
+            ],
+            key=lambda x: x["count"],
+            reverse=True,
+        )[:10]
+
+        stats_data = {
+            "total_domains": total_domains,
+            "tech_distribution": tech_distribution,
+            "top_techs": top_techs,
+            "generated_at": datetime.now().isoformat(),
+        }
+
+        if json_output:
+            print(json.dumps(stats_data, indent=2, default=str))
+            return
+
+        typer.echo("🚀 Dork Scout Analytics Summary")
+        typer.echo("=" * 40)
+        typer.echo(f"Total unique domains : {total_domains:,}")
+        typer.echo("\nTop 10 Technologies:")
+        typer.echo("-" * 30)
+        for item in top_techs:
+            tech = item["tech"]
+            count = item["count"]
+            percentage = (
+                (count / total_domains * 100) if total_domains > 0 else 0
+            )
+            typer.echo(f"{tech:20} {count:6,}  ({percentage:5.1f}%)")
+        if len(tech_distribution) > 10:
+            typer.echo(
+                f"\n... and {len(tech_distribution) - 10} more technologies"
+            )
+        typer.echo("\nUse --json for full distribution and scripting.")
+    finally:
+        store.close()
+
+
+@app.command()
 def bulk(
     tech: Optional[str] = typer.Option(None, "--tech", help="Technology filter"),
     category: Optional[str] = typer.Option(
-        None, "--category", help="Category filter (niches, platforms...)"
+        None, "--category", help="Category filter"
+    ),
+    term: Optional[List[str]] = typer.Option(
+        None, "--term", "-t", help="Search term(s)"
     ),
     terms_file: Optional[Path] = typer.Option(
-        None, "--terms-file", "-f", help="File containing terms (one per line)"
-    ),
-    term: List[str] = typer.Option(
-        [], "--term", "-t", help="Term to search for (repeatable)"
+        None, "--terms-file", help="File containing one term per line"
     ),
     output: Path = typer.Option(
-        "dorkscout_results.csv", "--output", "-o", help="Output CSV path"
+        Path("results.csv"), "--output", "-o", help="Output CSV file"
     ),
-    limit: int = typer.Option(30, "--limit", "-l", help="Max results per query"),
-    verbose: bool = typer.Option(False, "--verbose", "-v"),
-    dry_run: bool = typer.Option(False, "--dry-run", help="Simulate only"),
-) -> None:
-    """Process multiple terms in bulk (with optional dry-run) and export results."""
+    limit: int = typer.Option(20, "--limit", "-l", help="Results per query"),
+    verbose: bool = typer.Option(
+        False, "--verbose", "-v", help="Verbose output"
+    ),
+    dry_run: bool = typer.Option(
+        False, "--dry-run", help="Preview queries only"
+    ),
+):
+    """Process multiple terms from a file or flags and export enriched results."""
     if not tech and not category:
-        typer.secho(
-            "Error: You must provide either --tech or --category",
-            fg=typer.colors.RED,
-        )
+        typer.echo("Error: Either --tech or --category is required", err=True)
         raise typer.Exit(1)
 
-    terms: List[str] = list(term)
-    if terms_file and terms_file.is_file():
+    terms: List[str] = list(term) if term else []
+    if terms_file and terms_file.exists():
         with open(terms_file, encoding="utf-8") as f:
             for line in f:
                 cleaned = line.strip()
@@ -133,103 +198,77 @@ def bulk(
                     terms.append(cleaned)
 
     if not terms:
-        terms = ["test"]
+        terms = [""]
 
-    asyncio.run(
-        bulk_process(
-            tech=tech,
-            category=category,
-            terms=terms,
-            output_path=output,
-            limit=limit,
-            verbose=verbose,
-            dry_run=dry_run,
+    if verbose:
+        typer.echo(f"Processing {len(terms)} term(s) ...")
+
+    all_results = []
+    for t in terms:
+        if verbose:
+            typer.echo(f"→ Running discovery for term: {t}")
+        results = asyncio.run(
+            bulk_process(
+                tech=tech,
+                category=category,
+                term=t,
+                limit=limit,
+                dry_run=dry_run,
+                verbose=verbose,
+            )
         )
-    )
-    if not dry_run:
-        typer.secho(
-            f"✅ Bulk processing complete. Results saved to {output}",
-            fg=typer.colors.GREEN,
-        )
+        all_results.extend(results)
+
+    # Simple deduplication by domain while preserving order
+    seen = {}
+    unique_results: List[DiscoveryResult] = []
+    for r in all_results:
+        if r.domain not in seen:
+            seen[r.domain] = True
+            unique_results.append(r)
+
+    write_csv(unique_results, output)
+    typer.echo(f"✓ Wrote {len(unique_results)} unique results to {output}")
 
 
-@cli.command()
-def wizard() -> None:
-    """Guided interactive prompt for discovery (uses questionary)."""
-    try:
-        import questionary
-    except ImportError:
-        typer.secho(
-            "questionary is required for the wizard. Install with: pip install questionary",
-            fg=typer.colors.RED,
-        )
-        raise typer.Exit(1) from None
+@app.command()
+def wizard():
+    """Interactive wizard for guided discovery using questionary prompts."""
+    import questionary
 
-    category_choices = get_category_choices()
+    categories = get_category_choices()
     category = questionary.select(
-        "Choose a category:", choices=category_choices
+        "Select a category:", choices=categories
     ).ask()
 
     tech_choices = get_tech_choices_for_category(category)
     tech = questionary.select(
-        "Choose technology:", choices=tech_choices or ["Any"]
+        "Select technology:", choices=tech_choices
     ).ask()
 
-    term = (
-        questionary.text(
-            "What term or niche are you looking for? (e.g. coffee, vintage leather)"
-        ).ask()
-        or "example"
+    term = questionary.text("Enter search term/niche:").ask().strip()
+
+    typer.echo(f"Running full discovery for {tech} + '{term}' ...")
+    results = asyncio.run(
+        interactive_discover(tech=tech, term=term, category=category)
     )
 
-    typer.secho(
-        f"\n🔎 Running discovery for '{tech}' + '{term}'...",
-        fg=typer.colors.BRIGHT_GREEN,
-    )
-
-    results: List[DiscoveryResult] = asyncio.run(
-        interactive_discover(
-            tech=tech, category=category, term=term, limit=10
+    for r in results[:8]:
+        score = getattr(r, "relevance_score", 0)
+        typer.echo(
+            f"  {r.domain} — tech: {', '.join(r.tech)} — score: {score}"
         )
-    )
-
-    typer.echo("\nTop relevant results:")
-    for result in sorted(
-        results,
-        key=lambda r: getattr(r, "relevance_score", 0),
-        reverse=True,
-    )[:5]:
-        score = getattr(result, "relevance_score", 50)
-        tech_list = ", ".join(result.tech[:2])
-        typer.echo(f"  • {result.domain} (score: {score}) - {tech_list}")
 
     if questionary.confirm("Export results to CSV?").ask():
-        from .search import write_csv
-
-        csv_path = Path("wizard_export.csv")
-        write_csv(results, csv_path)
-        typer.secho(f"Exported to {csv_path}", fg=typer.colors.GREEN)
-
-
-@cli.command()
-def serve(
-    host: str = typer.Option("127.0.0.1", "--host", help="Bind address"),
-    port: int = typer.Option(8000, "--port", help="Port to listen on"),
-    reload: bool = typer.Option(False, "--reload", help="Enable auto-reload"),
-) -> None:
-    """Start the FastAPI web server (UI + API + scheduler)."""
-    uvicorn.run(
-        "dorkscout.main:app",
-        host=host,
-        port=port,
-        reload=reload,
-        log_level="info",
-    )
+        default_name = f"{tech.lower()}_{term.replace(' ', '_')}.csv"
+        out_path = questionary.text("Filename:", default=default_name).ask()
+        write_csv(results, Path(out_path))
+        typer.echo(f"Exported to {out_path}")
 
 
-def run() -> None:
-    """Console script entrypoint (points to dork-scout = 'dorkscout.main:run')."""
-    cli()
+def run():
+    """Console script entrypoint (pyproject.toml)."""
+    app()
 
 
 if __name__ == "__main__":
