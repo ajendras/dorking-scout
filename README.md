@@ -569,6 +569,7 @@ Key highlights retained from the previous table:
 - `TECH_SIGNATURES` (detector.py) and relevance scoring
 - `build_query()`, `enrich_discovery_results()`, `interactive_discover()` and the new `wizard` + `bulk` + `list` CLI
 - The new per-engine cache lives in `DiscoveryStore` (TTL controlled by internal 24-hour constant; can be tuned via SQLite pruning logic).
+- `get_alert_config()` returns a deep copy of the alert settings (SMTP, webhook, Telegram) for use by the scheduler, API routes or custom scripts. Environment variables are respected at import time.
 
 **Telegram configuration (new)**
 - `TELEGRAM_BOT_TOKEN`: Bot token from @BotFather (required for `alert_type: "telegram"`)
