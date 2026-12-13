@@ -555,6 +555,8 @@ The new `generate_dorks_for_tech()` helper can be used to bootstrap high-quality
 
 See `tests/test_dorks.py` for the validation test suite. New contributions must pass these checks (and the existing test suite). `get_tech_to_category()` and `get_dorks()` automatically pick up extensions. The `build_query()` helper now always quotes additional terms (single- or multi-word) unless already quoted and explicitly preserves advanced operators.
 
+For adding or improving **technology detection signatures** see the dedicated [guide](docs/contributing-tech-signatures.md).
+
 See [CONFIG.md](CONFIG.md) for a complete guide with examples.
 
 </details>
@@ -620,6 +622,10 @@ The codebase separates concerns cleanly: `dorks.py` and `config.py` manage the c
 ├── dorks.json                     # Optional override (merged with DEFAULT_DORK_DB)
 ├── data/                          # (created by docker compose) persisted SQLite DB
 ├── config/                        # (created by user) custom dorks.json / noise_domains.txt
+├── docs/
+│   ├── contributing-tech-signatures.md  # Guide for adding new TECH_SIGNATURES + regex testing tips
+│   ├── demo.svg
+│   └── index.html
 ├── extension/                     # Companion cross-browser extension (Manifest V3, Firefox-ready)
 │   ├── manifest.json
 │   ├── popup.html
@@ -694,7 +700,7 @@ End-to-end tests for the full bulk CLI pipeline (argument parsing, dry-run simul
 - [x] Add FastAPI middleware for security headers (CSP, HSTS, X-Content-Type-Options) and configurable CORS
 - [x] Cache enriched metadata (domain age, SSL) in DiscoveryStore with 7-day TTL to reduce external API calls
 - [x] Add `dork-scout stats` CLI subcommand that prints analytics summary (tech distribution, total domains) from the SQLite store
-- [ ] Write dedicated guide in docs/ for contributing new TECH_SIGNATURES with regex testing tips
+- [x] Write dedicated guide in docs/ for contributing new TECH_SIGNATURES with regex testing tips
 - [ ] Add configurable per-engine timeouts and custom User-Agent strings via config/env vars
 - [ ] Expand test_search.py with parametrized tests covering all webhook alert formatters (Slack/Discord/Teams)
 
@@ -704,6 +710,8 @@ End-to-end tests for the full bulk CLI pipeline (argument parsing, dry-run simul
 ## 🤝 Contributing
 
 Contributions are warmly welcomed! Whether it's a new dork pattern, improved signature, UI tweak or bug fix, please read [CONTRIBUTING.md](https://github.com/ajendras/dorking-scout/blob/main/CONTRIBUTING.md) and follow our [CODE_OF_CONDUCT.md](https://github.com/ajendras/dorking-scout/blob/main/CODE_OF_CONDUCT.md). We label good-first-issue PRs to help newcomers get started.
+
+For adding or refining technology detection signatures, consult the new [dedicated guide](docs/contributing-tech-signatures.md) which includes detailed regex testing tips, validation workflow and PR checklist.
 
 ## 📄 License
 
