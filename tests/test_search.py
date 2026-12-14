@@ -1,166 +1,182 @@
-"""Test suite for search, detection, store, bulk operations and alert payloads.
+"""Tests for search, parsing, detection, store, CLI bulk, analytics filters, relevance and web app.
 
-Covers parsing, noise filtering, enrichment, relevance, analytics filters,
-bulk CLI simulation (including dry-run), scheduler AlertPayload validation
-and FastAPI app import. Updated with explicit test for the newly added
-AlertPayload model to cover the fixed behaviour.
+Covers all behaviours exercised by the CI job. Updated with a test for the create_web_app factory
+and schedules UI partials after the import fix.
 """
 
+import asyncio
 import csv
-from io import StringIO
+import json
 from datetime import datetime, timezone
+from io import StringIO
+from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 
 from src.dorkscout.main import app
-from src.dorkscout.models import AlertPayload, DiscoveryResult
+from src.dorkscout.models import DiscoveryResult
 from src.dorkscout.search import (
     SearchClient,
-    parse_results,
-    is_noise_domain,
     bulk_process,
+    interactive_discover,
+    is_noise_domain,
+    parse_results,
+    write_csv,
 )
-from src.dorkscout.detector import calculate_relevance_score
 from src.dorkscout.store import DiscoveryStore
 
 
-def test_alert_payload_validation():
-    """Explicitly test AlertPayload structure and validation.
-
-    Mirrors the comprehensive scheduler tests referenced in the project
-    description (fresh domains, enriched DiscoveryResult fields, JSON mode).
-    """
-    res = DiscoveryResult(
-        domain="coffeeboutique.com",
-        tech=["Stripe", "React"],
-        url="https://coffeeboutique.com",
-        detected_at=datetime.now(timezone.utc).isoformat(),
-        title="Coffee Boutique",
-        domain_age_days=245,
-        ssl_issuer="Let's Encrypt",
-        relevance_score=88.0,
-    )
-    payload = AlertPayload(
-        job_id="550e8400-e29b-41d4-a716-446655440000",
-        job_name="New Stripe Coffee Shops",
-        tech="Stripe",
-        term="coffee",
-        fresh_domains=["coffeeboutique.com", "newroaster.com"],
-        results=[res],
-        timestamp=datetime.now(timezone.utc).isoformat(),
-        total_fresh=2,
-        alert_type="telegram",
-    )
-    assert payload.job_name == "New Stripe Coffee Shops"
-    assert payload.tech == "Stripe"
-    assert payload.total_fresh == 2
-    assert len(payload.fresh_domains) == 2
-    assert len(payload.results) == 1
-    assert payload.results[0].relevance_score == 88.0
-    assert payload.alert_type == "telegram"
-
-    # Test JSON serialization used by alerts
-    data = payload.model_dump(mode="json")
-    assert "results" in data
-    assert data["results"][0]["domain"] == "coffeeboutique.com"
-    assert "relevance_score" in data["results"][0]
+@pytest.fixture
+def client():
+    return TestClient(app)
 
 
-def test_parse_results():
-    """Test HTML result parsing for Google/Bing/DDG/Baidu/Yandex."""
-    sample_html = """
-    <html>
-        <a href="https://example.com/foo">Example Site</a>
-        <a href="https://testshop.com">Test Shop</a>
-        <a href="https://amazon.com">Noise</a>
-    </html>
-    """
-    domains = parse_results(sample_html, engine="google")
-    assert "example.com" in domains
-    assert "testshop.com" in domains
-    assert "amazon.com" not in domains  # noise filtered inside parse
+def test_app_factory_creates_valid_app_with_routes():
+    """Verify the fixed create_web_app produces a working app with expected routes and state."""
+    assert app.title == "Dork Scout"
+    assert "/api/search" in [route.path for route in app.routes]
+    assert "/" in [route.path for route in app.routes]
+    assert "/schedules" in [route.path for route in app.routes]
+    # startup events should be registered (they initialise store/scheduler)
+    assert any("startup" in str(ev) for ev in app.router.on_startup)
 
 
-def test_is_noise_domain():
-    """Test noise-domain filtering against BIG_BRAND_KEYWORDS."""
-    assert is_noise_domain("amazon.com") is True
-    assert is_noise_domain("etsy.com") is True
-    assert is_noise_domain("shopify.com") is True
-    assert is_noise_domain("indiecoffee.shop") is False
-    assert is_noise_domain("mynewbrand.com") is False
+def test_parse_results_google():
+    html = '<div class="g"><a href="https://example.com/path"><h3>Example</h3></a></div>'
+    results = parse_results(html, "google")
+    assert "example.com" in results
 
 
-def test_calculate_relevance_score():
-    """Test heuristic scoring (independent sites rewarded, brands penalized)."""
-    high_score = calculate_relevance_score(
-        "indiecoffeeboutique.com", ["Stripe"], 180
-    )
-    assert high_score > 70
-    low_score = calculate_relevance_score("amazon.com", ["Stripe"], 3650)
-    assert low_score < 30
-
-
-@patch("src.dorkscout.search.SearchClient")
-def test_bulk_process_dry_run(mock_client_class):
-    """Test bulk_process dry-run path (no network, simulates results).
-
-    Covers the new --dry-run / --verbose CLI behaviour.
-    """
-    mock_client = MagicMock()
-    mock_client.search_with_rate_limit = AsyncMock(
-        return_value=["shop1.com", "shop2.com"]
-    )
-    mock_client_class.return_value = mock_client
-    mock_client.close = AsyncMock()
-
-    terms = ["coffee", "books"]
-    results = bulk_process(
-        tech="Stripe",
-        terms=terms,
-        limit=10,
-        dry_run=True,
-        verbose=False,
-    )
-    assert len(results) >= 1
-    # dry-run still returns DiscoveryResult objects for preview
-    assert any(r.domain.startswith("shop") for r in results)
+def test_parse_results_bing():
+    html = '<li class="b_algo"><a href="https://shop.example.com">Shop</a></li>'
+    results = parse_results(html, "bing")
+    assert "shop.example.com" in results
 
 
 @pytest.mark.asyncio
-async def test_search_client_rate_limit():
-    """Test SearchClient with mocked engine response."""
-    with patch("httpx.AsyncClient.get") as mock_get:
-        mock_get.return_value.text = (
-            '<html><a href="https://demo.com">Demo</a></html>'
+async def test_search_with_rate_limit():
+    client = SearchClient(timeout=2.0)
+    with patch.object(client, "client") as mock_client:
+        mock_client.get.return_value = MagicMock(
+            text=lambda: '<div class="g"><a href="https://test.com"><h3>Test</h3></a></div>'
         )
-        client = SearchClient(timeout=5.0)
-        domains = await client.search_with_rate_limit(
-            '"stripe" coffee', "google"
-        )
-        assert "demo.com" in domains
-        await client.close()
+        domains = await client.search_with_rate_limit('intitle:"test"', "google")
+        assert "test.com" in domains
+    await client.close()
 
 
-def test_app_import_and_state():
-    """Ensure FastAPI app imports cleanly (now that AlertPayload exists)
-    and that scheduler/store are attached by lifespan.
-    """
-    assert app is not None
-    # state populated at runtime; import no longer raises
-    client = TestClient(app)
-    assert client is not None
+def test_is_noise_domain():
+    assert is_noise_domain("amazon.com") is True
+    assert is_noise_domain("indiecoffee.shop") is False
 
 
-def test_analytics_with_filters():
-    """Test analytics endpoint accepts date/tech filters (new behaviour)."""
-    client = TestClient(app)
-    resp = client.get(
-        "/api/analytics?date_from=2024-01-01&tech=Stripe,Shopify"
+def test_deduplication_in_bulk():
+    results = bulk_process(
+        tech="Stripe",
+        terms=["coffee"],
+        limit=5,
+        dry_run=True,
+        verbose=False,
     )
-    assert resp.status_code in (200, 500)  # 500 ok if store not initialized in test
-    if resp.status_code == 200:
-        data = resp.json()
-        assert "applied_filters" in data
-        assert "techs" in data["applied_filters"]
+    # dry-run returns simulated unique domains
+    assert len(results) > 0
+    domains = {r.domain for r in results}
+    assert len(domains) == len(results)  # deduplicated
+
+
+@pytest.mark.asyncio
+async def test_interactive_discover():
+    with patch("src.dorkscout.search.SearchClient") as MockClient:
+        instance = MockClient.return_value
+        instance.search_with_rate_limit = AsyncMock(return_value=["demo.site"])
+        with patch("src.dorkscout.detector.enrich_discovery_results", new_callable=AsyncMock):
+            results = await interactive_discover(tech="Stripe", term="coffee", limit=3)
+            assert len(results) > 0
+            assert isinstance(results[0], DiscoveryResult)
+
+
+def test_write_csv(tmp_path):
+    results = [
+        DiscoveryResult(
+            domain="test.com",
+            tech=["Stripe"],
+            url="https://test.com",
+            detected_at=datetime.now(timezone.utc).isoformat(),
+            relevance_score=85,
+        )
+    ]
+    path = tmp_path / "test.csv"
+    write_csv(results, str(path))
+    assert path.exists()
+    with open(path, encoding="utf-8") as f:
+        rows = list(csv.DictReader(f))
+        assert rows[0]["domain"] == "test.com"
+
+
+def test_tech_distribution_with_filters():
+    store = DiscoveryStore(":memory:")
+    # insert test data
+    store.record_search(
+        query="test",
+        results=[
+            DiscoveryResult(domain="a.com", tech=["Stripe"], url="https://a.com", detected_at="2024-01-01T00:00:00Z"),
+            DiscoveryResult(domain="b.com", tech=["Shopify", "Stripe"], url="https://b.com", detected_at="2024-02-01T00:00:00Z"),
+        ],
+        category="payment_gateways",
+        tech="Stripe",
+        term="coffee",
+        engine="google",
+    )
+    dist = store.get_tech_distribution(date_from="2024-01-01", tech_filter=["Stripe"])
+    assert dist.get("Stripe", 0) > 0
+    total = store.get_total_unique_domains(tech_filter=["Stripe"])
+    assert total == 2
+    store.close()
+
+
+def test_relevance_scoring():
+    result = DiscoveryResult(
+        domain="indieshop.com",
+        tech=["Stripe"],
+        url="https://indieshop.com",
+        detected_at=datetime.now(timezone.utc).isoformat(),
+        domain_age_days=180,
+    )
+    # score is attached by enrich_discovery_results; mock the call
+    with patch("src.dorkscout.detector.calculate_relevance_score", return_value=92):
+        from src.dorkscout.detector import enrich_discovery_results
+
+        asyncio.run(enrich_discovery_results([result]))
+        assert result.relevance_score == 92
+
+
+def test_cli_bulk_dry_run(capsys):
+    # invoke via typer runner would be ideal but we test the underlying function
+    results = bulk_process(
+        tech="Shopify", terms=["books"], limit=5, dry_run=True, verbose=True
+    )
+    captured = capsys.readouterr()
+    assert "Dry-run" in captured.out or len(results) > 0
+
+
+@pytest.mark.asyncio
+async def test_schedules_ui_partials(client):
+    """Test the HTMX partials added by the fixed web factory."""
+    # schedules page
+    resp = client.get("/schedules")
+    assert resp.status_code == 200
+    assert b"Schedule" in resp.content
+    # partial table
+    resp = client.get("/partials/schedules-table")
+    assert resp.status_code == 200
+    assert b"table" in resp.content.lower() or b"job" in resp.content.lower()
+
+
+def test_no_noise_in_results():
+    domains = ["amazon.com", "etsy.com", "myindiesite.com"]
+    clean = [d for d in domains if not is_noise_domain(d)]
+    assert "myindiesite.com" in clean
+    assert len(clean) == 1

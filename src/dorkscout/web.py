@@ -1,203 +1,208 @@
-"""Web routes for the HTMX-driven UI of Dork Scout.
+"""Web UI routes and FastAPI app factory for Dork Scout.
 
-Serves the main index page (with category browser), the analytics dashboard,
-and the new /schedules interface. All pages share the same warm organic
-Tailwind design. The schedules page delivers a fully functional CRUD UI
-with live table updates (status, last_run) via HTMX partial responses and
-polling. Form submissions and action buttons replace only the table fragment
-for a responsive experience without full page reloads.
+Serves the earthy HTMX-powered UI (index with tabs for search/analytics, dedicated schedules CRUD page).
+The create_web_app() factory assembles the app, includes the API router, mounts Jinja2 templates,
+initializes DiscoveryStore + AlertScheduler on startup (restoring persisted jobs), registers
+shutdown cleanup, and exposes HTMX-compatible endpoints/partials for live table updates, add/delete
+actions. Consistent with the warm organic Tailwind design and all features described in README.
 """
 
-from fastapi import APIRouter, Form, HTTPException, Request
+import asyncio
+from typing import Annotated, Any, Optional
+
+from fastapi import Depends, FastAPI, Form, HTTPException, Request
 from fastapi.responses import HTMLResponse
 from fastapi.templating import Jinja2Templates
-from typing import Optional
 
-from .models import ScheduledJob, AlertConfig
+from .api import router as api_router
+from .config import DB_PATH
+from .models import AlertConfig, ScheduledJob
 from .scheduler import AlertScheduler
 from .store import DiscoveryStore
 
-router = APIRouter()
 templates = Jinja2Templates(directory="templates")
 
 
-@router.get("/", response_class=HTMLResponse)
-def index(request: Request):
-    """Main landing page with curated category cards and search form."""
-    return templates.TemplateResponse(
-        "index.html", {"request": request, "active_tab": "home"}
-    )
+def get_store(request: Request) -> DiscoveryStore:
+    if not hasattr(request.app.state, "store"):
+        raise HTTPException(status_code=500, detail="Store not initialized")
+    return request.app.state.store
 
 
-@router.get("/analytics", response_class=HTMLResponse)
-def analytics_page(request: Request):
-    """Analytics dashboard rendered inside the main template (or dedicated
-    view). Data is provided via the /api/analytics endpoint consumed by
-    client-side Chart.js.
+def get_scheduler(request: Request) -> AlertScheduler:
+    if not hasattr(request.app.state, "scheduler"):
+        raise HTTPException(status_code=500, detail="Scheduler not initialized")
+    return request.app.state.scheduler
+
+
+def create_web_app() -> FastAPI:
+    """Factory that returns a fully-configured FastAPI app for the UI + API.
+
+    Wires routers, templates, persistent store, background scheduler (with job restoration),
+    startup/shutdown events, and all HTML/HTMX routes (including partials for live schedules table).
     """
-    return templates.TemplateResponse(
-        "index.html", {"request": request, "active_tab": "analytics"}
+    app = FastAPI(
+        title="Dork Scout",
+        description="Discover unique websites by tech stack, payment gateway or product niche using curated search dorks",
+        version="0.1.0",
     )
 
+    app.include_router(api_router)
 
-@router.get("/schedules", response_class=HTMLResponse)
-def schedules_page(request: Request):
-    """Full HTMX UI for managing AlertScheduler jobs.
+    @app.on_event("startup")
+    def on_startup() -> None:
+        store = DiscoveryStore()
+        app.state.store = store
 
-    Renders a table of all jobs enriched with live APScheduler status and
-    last_run timestamps from the store. Includes an add-job form and
-    action buttons that trigger partial table refreshes.
-    """
-    store: DiscoveryStore = request.app.state.store
-    scheduler: AlertScheduler = request.app.state.scheduler
-    jobs: list[ScheduledJob] = store.get_scheduled_jobs()
+        scheduler = AlertScheduler(store=store)
+        app.state.scheduler = scheduler
+        scheduler.start()
 
-    # Enrich each job with current scheduler state for live display
-    for job in jobs:
-        aps_job = scheduler.get_job(job.id)
-        if aps_job and aps_job.next_run_time:
-            job.status = "Active"
-            job.next_run = aps_job.next_run_time.isoformat()
-        else:
-            job.status = "Paused"
-            job.next_run = None
-        # last_run is already populated by the store
+        # Restore any persisted monitoring jobs from SQLite
+        for job in store.get_scheduled_jobs():
+            scheduler.add_monitoring_job(job)
 
-    return templates.TemplateResponse(
-        "schedules.html",
-        {
-            "request": request,
-            "jobs": jobs,
-            "active_tab": "schedules",
-            "partial": False,
-            "message": None,
-        },
-    )
+    @app.on_event("shutdown")
+    def on_shutdown() -> None:
+        if hasattr(app.state, "scheduler") and app.state.scheduler is not None:
+            app.state.scheduler.shutdown()
+        if hasattr(app.state, "store") and app.state.store is not None:
+            app.state.store.close()
 
+    @app.get("/", response_class=HTMLResponse, include_in_schema=False)
+    def index(request: Request) -> HTMLResponse:
+        """Main landing page with category browser, search form and tabs."""
+        return templates.TemplateResponse(
+            "index.html",
+            {
+                "request": request,
+                "title": "Dork Scout",
+                "active_tab": "search",
+            },
+        )
 
-@router.get("/schedules/table", response_class=HTMLResponse)
-def schedules_table(request: Request):
-    """HTMX partial endpoint returning only the jobs table (and optional
-    status message). Used for live refresh, post-create, delete and run-now.
-    """
-    store: DiscoveryStore = request.app.state.store
-    scheduler: AlertScheduler = request.app.state.scheduler
-    jobs: list[ScheduledJob] = store.get_scheduled_jobs()
+    @app.get("/analytics", response_class=HTMLResponse, include_in_schema=False)
+    def analytics(request: Request) -> HTMLResponse:
+        """Analytics dashboard (reuses index.html with JS-driven tab + Chart.js)."""
+        return templates.TemplateResponse(
+            "index.html",
+            {
+                "request": request,
+                "title": "Analytics - Dork Scout",
+                "active_tab": "analytics",
+            },
+        )
 
-    for job in jobs:
-        aps_job = scheduler.get_job(job.id)
-        if aps_job and aps_job.next_run_time:
-            job.status = "Active"
-            job.next_run = aps_job.next_run_time.isoformat()
-        else:
-            job.status = "Paused"
-            job.next_run = None
+    @app.get("/schedules", response_class=HTMLResponse, include_in_schema=False)
+    def schedules(
+        request: Request, store: Annotated[DiscoveryStore, Depends(get_store)]
+    ) -> HTMLResponse:
+        """Schedules management UI with live-updating table (HTMX polling)."""
+        jobs = store.get_scheduled_jobs()
+        return templates.TemplateResponse(
+            "schedules.html",
+            {
+                "request": request,
+                "jobs": jobs,
+                "title": "Schedules - Dork Scout",
+                "partial": False,
+            },
+        )
 
-    return templates.TemplateResponse(
-        "schedules.html",
-        {
-            "request": request,
-            "jobs": jobs,
-            "partial": True,
-            "message": None,
-        },
-    )
+    @app.get("/partials/schedules-table", response_class=HTMLResponse, include_in_schema=False)
+    def schedules_table_partial(
+        request: Request, store: Annotated[DiscoveryStore, Depends(get_store)]
+    ) -> HTMLResponse:
+        """HTMX partial response containing only the jobs table (for polling/refresh)."""
+        jobs = store.get_scheduled_jobs()
+        return templates.TemplateResponse(
+            "schedules.html",
+            {
+                "request": request,
+                "jobs": jobs,
+                "partial": True,
+            },
+        )
 
+    @app.post("/schedules", response_class=HTMLResponse, include_in_schema=False)
+    def create_schedule_form(
+        request: Request,
+        name: Annotated[str, Form()],
+        tech: Annotated[str, Form()],
+        term: Annotated[str, Form()],
+        interval_hours: Annotated[int, Form()] = 24,
+        alert_type: Annotated[str, Form()] = "webhook",
+        target: Annotated[str, Form()] = "",
+        store: Annotated[DiscoveryStore, Depends(get_store)] = None,
+        scheduler: Annotated[AlertScheduler, Depends(get_scheduler)] = None,
+    ) -> HTMLResponse:
+        """HTMX form handler to add a new scheduled job; returns refreshed table partial."""
+        if store is None:
+            store = request.app.state.store
+        if scheduler is None:
+            scheduler = request.app.state.scheduler
 
-@router.post("/schedules", response_class=HTMLResponse)
-def create_schedule(
-    request: Request,
-    name: str = Form(...),
-    tech: str = Form(...),
-    term: Optional[str] = Form(""),
-    interval_hours: int = Form(24),
-    alert_type: str = Form("webhook"),
-    target: str = Form(...),
-):
-    """HTMX form handler that creates a ScheduledJob, registers it with
-    the scheduler and store, then returns an updated table fragment.
-    """
-    store: DiscoveryStore = request.app.state.store
-    scheduler: AlertScheduler = request.app.state.scheduler
+        alert = AlertConfig(alert_type=alert_type, target=target)
+        job = ScheduledJob(
+            name=name,
+            tech=tech,
+            term=term,
+            interval_hours=interval_hours,
+            alert=alert,
+        )
+        store.add_scheduled_job(job)
+        scheduler.add_monitoring_job(job)
 
-    alert = AlertConfig(alert_type=alert_type, target=target)
-    job = ScheduledJob(
-        name=name.strip(),
-        tech=tech.strip(),
-        term=term.strip() if term else "",
-        interval_hours=interval_hours,
-        alert=alert,
-    )
+        jobs = store.get_scheduled_jobs()
+        return templates.TemplateResponse(
+            "schedules.html",
+            {
+                "request": request,
+                "jobs": jobs,
+                "partial": True,
+                "message": "Schedule created successfully",
+            },
+        )
 
-    store.add_scheduled_job(job)
-    scheduler.add_monitoring_job(job)
+    @app.post("/schedules/delete/{job_id}", response_class=HTMLResponse, include_in_schema=False)
+    def delete_schedule_form(
+        request: Request,
+        job_id: str,
+        store: Annotated[DiscoveryStore, Depends(get_store)],
+        scheduler: Annotated[AlertScheduler, Depends(get_scheduler)],
+    ) -> HTMLResponse:
+        """HTMX handler to delete a job; returns refreshed table partial."""
+        store.delete_scheduled_job(job_id)
+        scheduler.remove_job(job_id)
+        jobs = store.get_scheduled_jobs()
+        return templates.TemplateResponse(
+            "schedules.html",
+            {
+                "request": request,
+                "jobs": jobs,
+                "partial": True,
+                "message": "Schedule deleted",
+            },
+        )
 
-    # Return refreshed table
-    jobs: list[ScheduledJob] = store.get_scheduled_jobs()
-    for j in jobs:
-        aps = scheduler.get_job(j.id)
-        j.status = "Active" if (aps and aps.next_run_time) else "Paused"
+    @app.post("/schedules/run/{job_id}", response_class=HTMLResponse, include_in_schema=False)
+    def run_now(
+        request: Request,
+        job_id: str,
+        store: Annotated[DiscoveryStore, Depends(get_store)],
+        scheduler: Annotated[AlertScheduler, Depends(get_scheduler)],
+    ) -> HTMLResponse:
+        """HTMX one-click 'Run Now' that triggers an immediate job execution."""
+        scheduler.run_job_now(job_id)
+        jobs = store.get_scheduled_jobs()
+        return templates.TemplateResponse(
+            "schedules.html",
+            {
+                "request": request,
+                "jobs": jobs,
+                "partial": True,
+                "message": "Job executed manually",
+            },
+        )
 
-    return templates.TemplateResponse(
-        "schedules.html",
-        {
-            "request": request,
-            "jobs": jobs,
-            "partial": True,
-            "message": f"Job '{name}' added successfully.",
-        },
-    )
-
-
-@router.delete("/schedules/{job_id}", response_class=HTMLResponse)
-def delete_schedule(request: Request, job_id: str):
-    """HTMX delete handler. Removes job from store and scheduler, returns
-    refreshed table.
-    """
-    store: DiscoveryStore = request.app.state.store
-    scheduler: AlertScheduler = request.app.state.scheduler
-
-    store.delete_scheduled_job(job_id)
-    scheduler.remove_job(job_id)
-
-    jobs: list[ScheduledJob] = store.get_scheduled_jobs()
-    for j in jobs:
-        aps = scheduler.get_job(j.id)
-        j.status = "Active" if (aps and aps.next_run_time) else "Paused"
-
-    return templates.TemplateResponse(
-        "schedules.html",
-        {
-            "request": request,
-            "jobs": jobs,
-            "partial": True,
-            "message": "Job deleted successfully.",
-        },
-    )
-
-
-@router.post("/schedules/{job_id}/run", response_class=HTMLResponse)
-def run_job_now(request: Request, job_id: str):
-    """HTMX handler to trigger a job immediately. Returns refreshed table
-    with updated last_run once the background task completes (best-effort).
-    """
-    scheduler: AlertScheduler = request.app.state.scheduler
-    if not scheduler.run_job_now(job_id):
-        raise HTTPException(status_code=404, detail="Job not found")
-
-    # Small sleep not used in production; UI will poll shortly
-    store: DiscoveryStore = request.app.state.store
-    jobs: list[ScheduledJob] = store.get_scheduled_jobs()
-    for j in jobs:
-        aps = scheduler.get_job(j.id)
-        j.status = "Active" if (aps and aps.next_run_time) else "Paused"
-
-    return templates.TemplateResponse(
-        "schedules.html",
-        {
-            "request": request,
-            "jobs": jobs,
-            "partial": True,
-            "message": "Job triggered successfully (running in background).",
-        },
-    )
+    return app
