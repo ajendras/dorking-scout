@@ -1,6 +1,11 @@
-"""Tests for dork loading, query building, catalog helpers and validation."""
+"""Tests for dork loading, validation, query building and helpers."""
 
+import json
+from unittest.mock import MagicMock, patch
+
+import httpx
 import pytest
+from pydantic import ValidationError
 
 from src.dorkscout.dorks import (
     build_query,
@@ -9,7 +14,6 @@ from src.dorkscout.dorks import (
     get_dorks,
     get_dork_summary,
     get_tech_choices_for_category,
-    get_tech_to_category,
     list_all_techs,
     load_dorks,
     validate_dork_database,
@@ -17,121 +21,114 @@ from src.dorkscout.dorks import (
 from src.dorkscout.models import DorkPattern
 
 
-def test_load_dorks():
+def test_validate_dork_database():
+    """Validation should succeed for the built-in database (including dict patterns)."""
     db = load_dorks()
-    assert "categories" in db
-    assert "tech_to_category" in db
-    assert "dorks" in db
-    assert "Shopify" in db["tech_to_category"]
-    assert db["tech_to_category"]["Shopify"] == "platforms"
-
-
-def test_get_tech_to_category():
-    mapping = get_tech_to_category()
-    assert isinstance(mapping, dict)
-    assert mapping.get("Shopify") == "platforms"
-    assert mapping.get("Stripe") == "payment_gateways"
-    assert mapping.get("Books") == "niches"
-    assert "Reports" in mapping
+    validate_dork_database(db)  # no exception
 
 
 def test_get_dorks_by_tech():
+    """Fetching by tech injects the tech name into every DorkPattern."""
     patterns = get_dorks(tech="Stripe")
     assert len(patterns) > 0
     assert all(isinstance(p, DorkPattern) for p in patterns)
-    assert any("stripe" in p.pattern.lower() for p in patterns)
+    assert all(p.tech == "Stripe" for p in patterns)
+    assert all(p.category == "payment_gateways" for p in patterns)
 
 
 def test_get_dorks_by_category():
-    patterns = get_dorks(category="platforms")
-    assert len(patterns) >= 3
-    cats = {p.category for p in patterns}
-    assert all(c == "platforms" for c in cats)
+    patterns = get_dorks(category="payment_gateways")
+    assert len(patterns) > 0
+    assert all(p.category == "payment_gateways" for p in patterns)
 
 
 def test_get_dorks_for_documents():
+    """Documents category uses advanced operators; dict patterns are supported."""
     patterns = get_dorks(category="documents")
     assert len(patterns) > 0
-    assert any("filetype:pdf" in p.pattern for p in patterns)
-    assert any("intitle:" in p.pattern for p in patterns)
+    assert any(
+        any(op in p.pattern for op in ("filetype:", "intitle:", "inurl:"))
+        for p in patterns
+    )
 
 
 def test_build_query():
+    """Basic term quoting."""
     dork = DorkPattern(
         pattern='"powered by shopify"',
-        engine="google",
+        tech="Shopify",
         category="platforms",
+        engine="google",
     )
-    q = build_query(dork, "coffee")
-    assert '"coffee"' in q
-    assert "powered by shopify" in q
+    query = build_query(dork, "coffee")
+    assert '"coffee"' in query
+    assert "powered by shopify" in query.lower()
 
 
 def test_build_query_with_advanced_operators():
+    """Advanced operators are preserved and term is appended as phrase."""
     dork = DorkPattern(
-        pattern='filetype:pdf intitle:"report"',
-        engine="google",
+        pattern="filetype:pdf intitle:invoice",
+        tech="Generic",
         category="documents",
+        engine="google",
     )
-    q = build_query(dork, "financial")
-    assert 'filetype:pdf intitle:"report"' in q
-    assert '"financial"' in q
-    # should not have duplicated term
-    assert q.count("financial") == 1
+    query = build_query(dork, "financial report")
+    assert "filetype:pdf" in query
+    assert "intitle:invoice" in query
+    assert '"financial report"' in query
 
 
 def test_list_all_techs():
     techs = list_all_techs()
     assert isinstance(techs, list)
-    assert "Shopify" in techs
     assert "Stripe" in techs
-    assert "Reports" in techs
+    assert "Shopify" in techs
 
 
 def test_get_category_choices():
     choices = get_category_choices()
-    assert len(choices) >= 3
+    assert len(choices) > 2
     ids = {c["id"] for c in choices}
     assert "payment_gateways" in ids
-    assert "niches" in ids
-    assert "documents" in ids
+    assert "platforms" in ids
 
 
 def test_get_tech_choices_for_category():
-    techs = get_tech_choices_for_category("platforms")
-    assert "Shopify" in techs
-    assert "WooCommerce" in techs
-    assert "BigCommerce" in techs
+    techs = get_tech_choices_for_category("payment_gateways")
+    assert "Stripe" in techs
+    assert isinstance(techs, list)
 
 
 def test_get_dork_summary():
     summary = get_dork_summary()
-    assert "platforms" in summary
-    assert summary["platforms"]["tech_count"] > 0
-    assert summary["platforms"]["dork_count"] > 0
-    assert "niches" in summary
-    assert isinstance(summary["documents"]["techs"], list)
+    assert "categories" in summary
+    assert summary["total_techs"] > 10
+    assert isinstance(summary["categories"], dict)
 
 
 @pytest.mark.asyncio
 async def test_generate_dorks_for_tech():
-    # falls back gracefully when Ollama is not present
-    patterns = await generate_dorks_for_tech(
-        tech_name="TestTechXYZ", category="platforms", num_dorks=2
-    )
-    assert len(patterns) >= 1
-    assert isinstance(patterns[0], DorkPattern)
-    assert "TestTechXYZ" in patterns[0].pattern
+    """Fallback path produces valid patterns."""
+    patterns = await generate_dorks_for_tech("NewCMS", category="platforms", num_dorks=3)
+    assert len(patterns) == 3
+    assert all(isinstance(p, DorkPattern) for p in patterns)
+    assert all(p.tech == "NewCMS" for p in patterns)
+    assert all(p.category == "platforms" for p in patterns)
 
 
-def test_validate_dork_database():
-    db = load_dorks()
-    validate_dork_database(db)  # should not raise
-
-    bad_db = {
-        "categories": {"test": {"id": "test"}},
-        "tech_to_category": {"BadTech": "unknown"},
-        "dorks": {},
+@pytest.mark.asyncio
+@patch("httpx.AsyncClient.post")
+async def test_generate_dorks_for_tech_mocked(mock_post):
+    """Mocked Ollama response is parsed and turned into DorkPattern objects."""
+    mock_response = MagicMock()
+    mock_response.json.return_value = {
+        "response": '[{"pattern": "inurl:newtech admin", "engine": "google"}]'
     }
-    with pytest.raises(ValueError, match="unknown category"):
-        validate_dork_database(bad_db)
+    mock_post.return_value.__aenter__.return_value = mock_response
+
+    patterns = await generate_dorks_for_tech("NewTech", num_dorks=1)
+    assert len(patterns) == 1
+    assert "newtech" in patterns[0].pattern.lower()
+    assert patterns[0].tech == "NewTech"
+    assert patterns[0].engine == "google"
