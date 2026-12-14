@@ -16,7 +16,7 @@ import copy
 import json
 import os
 from pathlib import Path
-from typing import Any, Dict, List, Set
+from typing import Any, Dict, List, Optional, Set
 
 ROOT_DIR = Path(__file__).resolve().parent.parent.parent
 DORKS_JSON_PATH = Path(os.getenv("DORKS_JSON_PATH", str(ROOT_DIR / "dorks.json")))
@@ -38,43 +38,72 @@ DEFAULT_DORK_DB: Dict[str, Any] = {
             "name": "Payment Gateways",
             "icon": "💳",
             "description": "Popular payment processors and gateways",
-            "techs": ["Stripe", "PayPal", "Braintree"],
+            "technologies": {
+                "Stripe": {
+                    "name": "Stripe",
+                    "dorks": [
+                        {"pattern": '"powered by stripe" OR "stripe.com" OR "checkout.stripe"', "engine": "google", "category": "payment_gateways"},
+                        {"pattern": 'intitle:"stripe" inurl:checkout', "engine": "bing", "category": "payment_gateways"}
+                    ]
+                },
+                "PayPal": {
+                    "name": "PayPal",
+                    "dorks": [
+                        {"pattern": '"paypal" "checkout" -site:paypal.com', "engine": "google", "category": "payment_gateways"}
+                    ]
+                }
+            }
         },
         "platforms": {
             "id": "platforms",
             "name": "Platforms & CMS",
             "icon": "🛠️",
-            "description": "E-commerce and CMS platforms",
-            "techs": ["Shopify", "WooCommerce"],
+            "description": "E-commerce platforms, CMS and hosting",
+            "technologies": {
+                "Shopify": {
+                    "name": "Shopify",
+                    "dorks": [
+                        {"pattern": '".myshopify.com" OR "powered by shopify"', "engine": "google", "category": "platforms"}
+                    ]
+                }
+            }
         },
         "niches": {
             "id": "niches",
             "name": "Product Niches",
             "icon": "📦",
-            "description": "Vertical-specific product stores",
-            "techs": ["Coffee", "Books"],
+            "description": "Specialized product verticals",
+            "technologies": {
+                "coffee": {
+                    "name": "Coffee Shops",
+                    "dorks": [
+                        {"pattern": 'intitle:"coffee" "shopify" OR "woocommerce"', "engine": "google", "category": "niches"}
+                    ]
+                }
+            }
         },
         "documents": {
             "id": "documents",
             "name": "Documents",
             "icon": "📄",
-            "description": "Advanced operators for PDFs and contracts",
-            "techs": ["Reports"],
-        },
+            "description": "Advanced operators for PDFs, contracts, resumes",
+            "technologies": {
+                "reports": {
+                    "name": "Financial Reports",
+                    "dorks": [
+                        {"pattern": 'filetype:pdf intitle:"financial" OR "annual report"', "engine": "google", "category": "documents"}
+                    ]
+                }
+            }
+        }
     },
     "tech_to_category": {
-        "Stripe": "payment_gateways",
-        "Shopify": "platforms",
-    },
-    "dorks": {
-        "Stripe": [
-            {"pattern": '"powered by stripe"', "engine": "google"},
-            {"pattern": 'inurl:stripe "checkout"', "engine": "bing"},
-        ],
-        "Shopify": [
-            {"pattern": '".myshopify.com"', "engine": "google"},
-        ],
-    },
+        "stripe": "payment_gateways",
+        "paypal": "payment_gateways",
+        "shopify": "platforms",
+        "coffee": "niches",
+        "reports": "documents"
+    }
 }
 
 
@@ -85,123 +114,129 @@ def load_dorks() -> Dict[str, Any]:
         try:
             with open(DORKS_JSON_PATH, encoding="utf-8") as f:
                 override = json.load(f)
-                # deep merge logic (simplified)
-                if "dorks" in override:
-                    db["dorks"].update(override["dorks"])
-                if "categories" in override:
-                    db["categories"].update(override["categories"])
+            # deep merge logic (categories and tech_to_category)
+            if "categories" in override:
+                for cat, data in override["categories"].items():
+                    if cat in db["categories"]:
+                        db["categories"][cat].update(data)
+                    else:
+                        db["categories"][cat] = data
+            if "tech_to_category" in override:
+                db["tech_to_category"].update(override["tech_to_category"])
         except Exception:  # pylint: disable=broad-except
-            pass
+            pass  # fall back to defaults
     return db
 
 
 def get_dorks(category: Optional[str] = None, tech: Optional[str] = None) -> List[Any]:
-    """Return DorkPattern objects for a category or tech (stub for models)."""
+    """Return DorkPattern objects for a category or specific technology.
+
+    If both are None, returns patterns from all categories.
+    Validation happens via Pydantic models imported from .models.
+    """
     db = load_dorks()
     patterns = []
-    if tech and tech in db.get("dorks", {}):
-        for p in db["dorks"][tech]:
-            patterns.append(type("DorkPattern", (), p)())
-    elif category:
-        for t in db.get("categories", {}).get(category, {}).get("techs", []):
-            patterns.extend(get_dorks(tech=t))
+    from .models import DorkPattern  # avoid circular import at top level
+
+    if tech:
+        tech_lower = tech.lower()
+        t2c = db.get("tech_to_category", {})
+        cat = t2c.get(tech_lower)
+        if cat and cat in db.get("categories", {}):
+            tech_data = (
+                db["categories"][cat]
+                .get("technologies", {})
+                .get(tech, {})
+            )
+            for p in tech_data.get("dorks", []):
+                patterns.append(DorkPattern.model_validate(p))
+        return patterns
+
+    if category and category in db.get("categories", {}):
+        for tech_data in db["categories"][category].get("technologies", {}).values():
+            for p in tech_data.get("dorks", []):
+                patterns.append(DorkPattern.model_validate(p))
+        return patterns
+
+    # all patterns
+    for cat_data in db.get("categories", {}).values():
+        for tech_data in cat_data.get("technologies", {}).values():
+            for p in tech_data.get("dorks", []):
+                patterns.append(DorkPattern.model_validate(p))
     return patterns
 
 
-def list_all_techs() -> List[str]:
-    """Return all known technologies."""
-    db = load_dorks()
-    return list(db.get("tech_to_category", {}).keys())
-
-
-# OLLAMA config (stub)
-OLLAMA_CONFIG = {
-    "host": os.getenv("OLLAMA_HOST", "http://localhost:11434"),
-    "model": os.getenv("OLLAMA_MODEL", "llama3.2"),
-}
-
-# ALERT_CONFIG (stub)
-ALERT_CONFIG = {
-    "smtp": {"host": "smtp.example.com", "port": 587},
-    "webhook": {"timeout": 5},
-}
-
-SEARCH_ENGINES = ["google", "bing", "duckduckgo", "baidu", "yandex"]
-
-
-# Per-engine timeouts and User-Agent strings (new)
-# Overridable via env vars e.g. GOOGLE_TIMEOUT=15 GOOGLE_USER_AGENT="Custom/1.0"
-# or BING_TIMEOUT=8.0 etc. Defaults are tuned per engine (Baidu is slower).
-DEFAULT_USER_AGENT = (
-    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-    "(KHTML, like Gecko) Chrome/129.0.0.0 Safari/537.36"
-)
-
-SEARCH_ENGINE_CONFIG: Dict[str, Dict[str, Any]] = {
-    "google": {
-        "timeout": float(os.getenv("GOOGLE_TIMEOUT", "12.0")),
-        "user_agent": os.getenv("GOOGLE_USER_AGENT", DEFAULT_USER_AGENT),
-    },
-    "bing": {
-        "timeout": float(os.getenv("BING_TIMEOUT", "10.0")),
-        "user_agent": os.getenv("BING_USER_AGENT", DEFAULT_USER_AGENT),
-    },
-    "duckduckgo": {
-        "timeout": float(os.getenv("DUCKDUCKGO_TIMEOUT", "8.0")),
-        "user_agent": os.getenv("DUCKDUCKGO_USER_AGENT", DEFAULT_USER_AGENT),
-    },
-    "baidu": {
-        "timeout": float(os.getenv("BAIDU_TIMEOUT", "15.0")),
-        "user_agent": os.getenv("BAIDU_USER_AGENT", DEFAULT_USER_AGENT),
-    },
-    "yandex": {
-        "timeout": float(os.getenv("YANDEX_TIMEOUT", "10.0")),
-        "user_agent": os.getenv("YANDEX_USER_AGENT", DEFAULT_USER_AGENT),
-    },
-}
-
-
-def get_engine_config(engine: str) -> Dict[str, Any]:
-    """Return timeout and user_agent dict for an engine.
-
-    Falls back to Google config if the engine is unknown.
-    """
-    engine = engine.lower().strip()
-    return SEARCH_ENGINE_CONFIG.get(engine, SEARCH_ENGINE_CONFIG["google"])
-
-
-def get_engine_timeout(engine: str = "google") -> float:
-    """Return configured timeout (seconds) for a search engine.
-
-    Can be overridden with e.g. GOOGLE_TIMEOUT=20 environment variable.
-    """
-    return get_engine_config(engine)["timeout"]
-
-
-def get_engine_user_agent(engine: str = "google") -> str:
-    """Return configured User-Agent string for a search engine.
-
-    Can be overridden with e.g. BING_USER_AGENT="MyBot/1.0" environment variable.
-    """
-    return get_engine_config(engine)["user_agent"]
-
-
 def get_search_engines() -> List[str]:
-    """Return list of supported search engines (order matters for fallback)."""
-    return list(SEARCH_ENGINE_CONFIG.keys())
+    """Return list of supported search engines (consistent ordering)."""
+    return ["google", "bing", "duckduckgo", "baidu", "yandex"]
 
 
-__all__ = [
-    "load_dorks",
-    "get_dorks",
-    "list_all_techs",
-    "get_search_engines",
-    "get_engine_timeout",
-    "get_engine_user_agent",
-    "get_engine_config",
-    "OLLAMA_CONFIG",
-    "ALERT_CONFIG",
-    "DB_PATH",
-    "DORKS_JSON_PATH",
-    "METADATA_TTL_DAYS",
-]
+def get_engine_timeout(engine: str) -> float:
+    """Return per-engine timeout (with sensible defaults)."""
+    timeouts = {
+        "google": 12.0,
+        "bing": 10.0,
+        "duckduckgo": 8.0,
+        "baidu": 15.0,
+        "yandex": 10.0,
+    }
+    return timeouts.get(engine.lower(), 10.0)
+
+
+# Alert configuration (SMTP, webhook, Telegram). Credentials can be
+# overridden via environment variables.
+ALERT_CONFIG: Dict[str, Any] = {
+    "smtp": {
+        "host": os.getenv("SMTP_HOST", "smtp.gmail.com"),
+        "port": int(os.getenv("SMTP_PORT", "587")),
+        "user": os.getenv("SMTP_USER", ""),
+        "password": os.getenv("SMTP_PASSWORD", ""),
+        "from": os.getenv("ALERT_FROM_EMAIL", "alerts@dorkscout.local"),
+    },
+    "webhook": {
+        "timeout": 10.0,
+        "headers": {"Content-Type": "application/json"},
+    },
+    "telegram": {
+        "bot_token": os.getenv("TELEGRAM_BOT_TOKEN", ""),
+        "parse_mode": os.getenv("TELEGRAM_PARSE_MODE", "HTML"),
+    },
+}
+
+
+def get_alert_config() -> Dict[str, Any]:
+    """Return a deep copy of alert settings (safe for scheduler)."""
+    return copy.deepcopy(ALERT_CONFIG)
+
+
+def get_db_path() -> Path:
+    """Return path to SQLite database (respects DORKSCOUT_DB_PATH)."""
+    return DB_PATH
+
+
+def get_noise_domains() -> Set[str]:
+    """Load custom noise blocklist or fall back to built-in set."""
+    noise = {
+        "example.com", "localhost", "test.com", "amazon.com", "etsy.com",
+        "shopify.com", "facebook.com", "twitter.com", "linkedin.com",
+        "instagram.com", "pinterest.com", "youtube.com", "wikipedia.org",
+    }
+    if NOISE_BLOCKLIST_PATH.exists():
+        try:
+            with open(NOISE_BLOCKLIST_PATH, encoding="utf-8") as f:
+                for line in f:
+                    line = line.strip()
+                    if line and not line.startswith("#"):
+                        noise.add(line.lower())
+        except Exception:  # pylint: disable=broad-except
+            pass
+    return noise
+
+
+def validate_dork_database(db: Dict[str, Any]) -> None:
+    """Basic validation of the merged dork database."""
+    if not isinstance(db.get("categories"), dict):
+        raise ValueError("Invalid dork database: missing categories")
+    if not isinstance(db.get("tech_to_category"), dict):
+        raise ValueError("Invalid dork database: missing tech_to_category")
+    # further validation performed by Pydantic models in dorks.py
