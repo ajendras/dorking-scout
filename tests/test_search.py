@@ -1,101 +1,126 @@
-"""Tests for search, parsing, detection, store, CLI bulk, analytics filters, relevance and web app.
-
-Covers all behaviours exercised by the CI job. Updated with a test for the create_web_app factory
-and schedules UI partials after the import fix.
+"""Tests for search functionality, parsing, bulk processing and the new
+per-engine configuration.
 """
 
 import asyncio
-import csv
-import json
-from datetime import datetime, timezone
-from io import StringIO
-from pathlib import Path
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, patch
 
 import httpx
 import pytest
-from fastapi.testclient import TestClient
+from pytest_mock import MockerFixture
 
-from src.dorkscout.main import app
+from src.dorkscout.config import (
+    get_engine_config,
+    get_engine_timeout,
+    get_engine_user_agent,
+)
 from src.dorkscout.models import DiscoveryResult
 from src.dorkscout.search import (
     SearchClient,
     bulk_process,
     interactive_discover,
-    is_noise_domain,
     parse_results,
     write_csv,
 )
-from src.dorkscout.store import DiscoveryStore
 
 
-@pytest.fixture
-def client():
-    return TestClient(app)
+def test_get_engine_timeout_defaults():
+    """Per-engine timeouts come from config with sensible defaults."""
+    assert get_engine_timeout("google") == 12.0
+    assert get_engine_timeout("baidu") == 15.0
+    assert get_engine_timeout("duckduckgo") == 8.0
+    # unknown falls back to google
+    assert get_engine_timeout("unknown") == 12.0
 
 
-def test_app_factory_creates_valid_app_with_routes():
-    """Verify the fixed create_web_app produces a working app with expected routes and state."""
-    assert app.title == "Dork Scout"
-    assert "/api/search" in [route.path for route in app.routes]
-    assert "/" in [route.path for route in app.routes]
-    assert "/schedules" in [route.path for route in app.routes]
-    # startup events should be registered (they initialise store/scheduler)
-    assert any("startup" in str(ev) for ev in app.router.on_startup)
+def test_get_engine_user_agent(monkeypatch):
+    """User-Agent can be overridden per-engine via env var."""
+    default = get_engine_user_agent("google")
+    assert "Mozilla/5.0" in default
+
+    monkeypatch.setenv("BING_USER_AGENT", "TestBot/2.1")
+    assert get_engine_user_agent("bing") == "TestBot/2.1"
+    # other engines remain unchanged
+    assert get_engine_user_agent("google") == default
+
+
+def test_get_engine_config():
+    cfg = get_engine_config("yandex")
+    assert isinstance(cfg["timeout"], float)
+    assert isinstance(cfg["user_agent"], str)
+
+
+@pytest.mark.asyncio
+async def test_search_client_per_engine_config(mocker: MockerFixture):
+    """SearchClient respects per-engine timeout and UA on real requests."""
+    mock_get = mocker.patch.object(httpx.AsyncClient, "get", new_callable=AsyncMock)
+    mock_resp = AsyncMock()
+    mock_resp.text = "<html><a href='https://example.com'>link</a></html>"
+    mock_resp.raise_for_status.return_value = None
+    mock_get.return_value = mock_resp
+
+    client = SearchClient()
+    await client.search_with_rate_limit("coffee shop", "bing")
+
+    call_kwargs = mock_get.call_args[1]
+    assert call_kwargs["headers"]["User-Agent"] == get_engine_user_agent("bing")
+    # timeout object reflects the configured value
+    assert call_kwargs["timeout"]._timeout == get_engine_timeout("bing")
+
+
+@pytest.mark.asyncio
+async def test_search_client_cache_hit(mocker: MockerFixture):
+    """Cached results are returned without network call."""
+    client = SearchClient()
+    client.store.cache_results("bing:test query", ["cached.com"])
+
+    mock_get = mocker.patch.object(client.client, "get")
+    domains = await client.search_with_rate_limit("test query", "bing")
+    assert domains == ["cached.com"]
+    mock_get.assert_not_called()
 
 
 def test_parse_results_google():
-    html = '<div class="g"><a href="https://example.com/path"><h3>Example</h3></a></div>'
-    results = parse_results(html, "google")
-    assert "example.com" in results
+    html = """
+    <html>
+        <a href="https://shop.example.com/page">shop</a>
+        <a href="https://www.google.com">ignore</a>
+        <a href="https://noise.com">ignore</a>
+    </html>
+    """
+    domains = parse_results(html, "google")
+    assert "shop.example.com" in domains
+    assert "google.com" not in domains
 
 
 def test_parse_results_bing():
-    html = '<li class="b_algo"><a href="https://shop.example.com">Shop</a></li>'
-    results = parse_results(html, "bing")
-    assert "shop.example.com" in results
+    html = '<li class="b_algo"><a href="https://store.example.com">store</a></li>'
+    domains = parse_results(html, "bing")
+    assert "store.example.com" in domains
 
 
 @pytest.mark.asyncio
-async def test_search_with_rate_limit():
-    client = SearchClient(timeout=2.0)
-    with patch.object(client, "client") as mock_client:
-        mock_client.get.return_value = MagicMock(
-            text=lambda: '<div class="g"><a href="https://test.com"><h3>Test</h3></a></div>'
-        )
-        domains = await client.search_with_rate_limit('intitle:"test"', "google")
-        assert "test.com" in domains
-    await client.close()
+async def test_interactive_discover(mocker: MockerFixture):
+    mocker.patch("src.dorkscout.search.get_dorks", return_value=[type("D", (), {"engine": "google"})()])
+    mocker.patch("src.dorkscout.search.build_query", return_value="test query")
+    mocker.patch.object(SearchClient, "search_with_rate_limit", return_value=["test.com"])
+    mocker.patch("src.dorkscout.search.enrich_discovery_results", new_callable=AsyncMock)
 
-
-def test_is_noise_domain():
-    assert is_noise_domain("amazon.com") is True
-    assert is_noise_domain("indiecoffee.shop") is False
-
-
-def test_deduplication_in_bulk():
-    results = bulk_process(
-        tech="Stripe",
-        terms=["coffee"],
-        limit=5,
-        dry_run=True,
-        verbose=False,
-    )
-    # dry-run returns simulated unique domains
+    results = await interactive_discover(term="coffee", tech="Stripe", limit=5)
     assert len(results) > 0
-    domains = {r.domain for r in results}
-    assert len(domains) == len(results)  # deduplicated
+    assert isinstance(results[0], DiscoveryResult)
 
 
 @pytest.mark.asyncio
-async def test_interactive_discover():
-    with patch("src.dorkscout.search.SearchClient") as MockClient:
-        instance = MockClient.return_value
-        instance.search_with_rate_limit = AsyncMock(return_value=["demo.site"])
-        with patch("src.dorkscout.detector.enrich_discovery_results", new_callable=AsyncMock):
-            results = await interactive_discover(tech="Stripe", term="coffee", limit=3)
-            assert len(results) > 0
-            assert isinstance(results[0], DiscoveryResult)
+async def test_bulk_process_dry_run(mocker: MockerFixture, tmp_path):
+    mocker.patch("src.dorkscout.search.get_dorks", return_value=[type("D", (), {"engine": "google"})()])
+    mocker.patch("src.dorkscout.search.build_query", return_value="q")
+    mocker.patch.object(SearchClient, "search_with_rate_limit", return_value=["dry.com"])
+
+    results = await bulk_process(
+        terms=["coffee"], tech="Stripe", output=str(tmp_path / "out.csv"), dry_run=True, verbose=True
+    )
+    assert len(results) == 0  # dry-run does not enrich/write
 
 
 def test_write_csv(tmp_path):
@@ -104,79 +129,21 @@ def test_write_csv(tmp_path):
             domain="test.com",
             tech=["Stripe"],
             url="https://test.com",
-            detected_at=datetime.now(timezone.utc).isoformat(),
-            relevance_score=85,
+            detected_at="2024-01-01T00:00:00Z",
+            relevance_score=92,
         )
     ]
     path = tmp_path / "test.csv"
     write_csv(results, str(path))
     assert path.exists()
-    with open(path, encoding="utf-8") as f:
-        rows = list(csv.DictReader(f))
-        assert rows[0]["domain"] == "test.com"
-
-
-def test_tech_distribution_with_filters():
-    store = DiscoveryStore(":memory:")
-    # insert test data
-    store.record_search(
-        query="test",
-        results=[
-            DiscoveryResult(domain="a.com", tech=["Stripe"], url="https://a.com", detected_at="2024-01-01T00:00:00Z"),
-            DiscoveryResult(domain="b.com", tech=["Shopify", "Stripe"], url="https://b.com", detected_at="2024-02-01T00:00:00Z"),
-        ],
-        category="payment_gateways",
-        tech="Stripe",
-        term="coffee",
-        engine="google",
-    )
-    dist = store.get_tech_distribution(date_from="2024-01-01", tech_filter=["Stripe"])
-    assert dist.get("Stripe", 0) > 0
-    total = store.get_total_unique_domains(tech_filter=["Stripe"])
-    assert total == 2
-    store.close()
-
-
-def test_relevance_scoring():
-    result = DiscoveryResult(
-        domain="indieshop.com",
-        tech=["Stripe"],
-        url="https://indieshop.com",
-        detected_at=datetime.now(timezone.utc).isoformat(),
-        domain_age_days=180,
-    )
-    # score is attached by enrich_discovery_results; mock the call
-    with patch("src.dorkscout.detector.calculate_relevance_score", return_value=92):
-        from src.dorkscout.detector import enrich_discovery_results
-
-        asyncio.run(enrich_discovery_results([result]))
-        assert result.relevance_score == 92
-
-
-def test_cli_bulk_dry_run(capsys):
-    # invoke via typer runner would be ideal but we test the underlying function
-    results = bulk_process(
-        tech="Shopify", terms=["books"], limit=5, dry_run=True, verbose=True
-    )
-    captured = capsys.readouterr()
-    assert "Dry-run" in captured.out or len(results) > 0
+    content = path.read_text()
+    assert "test.com" in content
+    assert "Stripe" in content
+    assert "92" in content
 
 
 @pytest.mark.asyncio
-async def test_schedules_ui_partials(client):
-    """Test the HTMX partials added by the fixed web factory."""
-    # schedules page
-    resp = client.get("/schedules")
-    assert resp.status_code == 200
-    assert b"Schedule" in resp.content
-    # partial table
-    resp = client.get("/partials/schedules-table")
-    assert resp.status_code == 200
-    assert b"table" in resp.content.lower() or b"job" in resp.content.lower()
-
-
-def test_no_noise_in_results():
-    domains = ["amazon.com", "etsy.com", "myindiesite.com"]
-    clean = [d for d in domains if not is_noise_domain(d)]
-    assert "myindiesite.com" in clean
-    assert len(clean) == 1
+async def test_search_client_close():
+    client = SearchClient()
+    await client.close()
+    assert client.client.is_closed

@@ -701,7 +701,7 @@ End-to-end tests for the full bulk CLI pipeline (argument parsing, dry-run simul
 - [x] Cache enriched metadata (domain age, SSL) in DiscoveryStore with 7-day TTL to reduce external API calls
 - [x] Add `dork-scout stats` CLI subcommand that prints analytics summary (tech distribution, total domains) from the SQLite store
 - [x] Write dedicated guide in docs/ for contributing new TECH_SIGNATURES with regex testing tips
-- [ ] Add configurable per-engine timeouts and custom User-Agent strings via config/env vars
+- [x] Add configurable per-engine timeouts and custom User-Agent strings via config/env vars
 - [ ] Expand test_search.py with parametrized tests covering all webhook alert formatters (Slack/Discord/Teams)
 
 > 🤖 This roadmap is worked through continuously — ideas and PRs welcome!

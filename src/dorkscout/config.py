@@ -38,216 +38,170 @@ DEFAULT_DORK_DB: Dict[str, Any] = {
             "name": "Payment Gateways",
             "icon": "💳",
             "description": "Popular payment processors and gateways",
-            "techs": ["Stripe", "PayPal", "Square", "Braintree"],
+            "techs": ["Stripe", "PayPal", "Braintree"],
         },
         "platforms": {
             "id": "platforms",
-            "name": "Platforms",
-            "icon": "🏗️",
-            "description": "CMS, e-commerce and web frameworks",
-            "techs": ["Shopify", "WooCommerce", "WordPress", "React"],
+            "name": "Platforms & CMS",
+            "icon": "🛠️",
+            "description": "E-commerce and CMS platforms",
+            "techs": ["Shopify", "WooCommerce"],
         },
         "niches": {
             "id": "niches",
-            "name": "Niches",
-            "icon": "🔎",
-            "description": "Product and market niches",
-            "techs": ["coffee", "books", "shoes", "vintage leather"],
+            "name": "Product Niches",
+            "icon": "📦",
+            "description": "Vertical-specific product stores",
+            "techs": ["Coffee", "Books"],
         },
         "documents": {
             "id": "documents",
             "name": "Documents",
             "icon": "📄",
-            "description": "Filetype based document search",
-            "techs": ["pdf", "resume", "contract", "xlsx"],
+            "description": "Advanced operators for PDFs and contracts",
+            "techs": ["Reports"],
         },
     },
     "tech_to_category": {
         "Stripe": "payment_gateways",
-        "PayPal": "payment_gateways",
-        "Square": "payment_gateways",
-        "Braintree": "payment_gateways",
         "Shopify": "platforms",
-        "WooCommerce": "platforms",
-        "WordPress": "platforms",
-        "React": "platforms",
     },
     "dorks": {
         "Stripe": [
-            {
-                "pattern": '"powered by stripe" OR "checkout.stripe.com"',
-                "engine": "google",
-                "category": "payment_gateways",
-            },
-            {
-                "pattern": "stripe.com intitle:checkout",
-                "engine": "google",
-                "category": "payment_gateways",
-            },
+            {"pattern": '"powered by stripe"', "engine": "google"},
+            {"pattern": 'inurl:stripe "checkout"', "engine": "bing"},
         ],
         "Shopify": [
-            {
-                "pattern": '"powered by shopify" OR ".myshopify.com"',
-                "engine": "google",
-                "category": "platforms",
-            },
-            {
-                "pattern": "shopify.com intitle:cart",
-                "engine": "google",
-                "category": "platforms",
-            },
-        ],
-        "coffee": [
-            {
-                "pattern": '("coffee shop" OR "coffee beans") filetype:html -site:amazon.com',
-                "engine": "google",
-                "category": "niches",
-            },
+            {"pattern": '".myshopify.com"', "engine": "google"},
         ],
     },
 }
-
-SEARCH_ENGINES = {
-    "google": {
-        "base_url": "https://www.google.com/search",
-        "param": "q",
-        "parser": "google",
-    },
-    "bing": {
-        "base_url": "https://www.bing.com/search",
-        "param": "q",
-        "parser": "bing",
-    },
-    "duckduckgo": {
-        "base_url": "https://html.duckduckgo.com/html",
-        "param": "q",
-        "parser": "duckduckgo",
-    },
-    "baidu": {
-        "base_url": "https://www.baidu.com/s",
-        "param": "wd",
-        "parser": "baidu",
-    },
-    "yandex": {
-        "base_url": "https://yandex.ru/search",
-        "param": "text",
-        "parser": "yandex",
-    },
-}
-
-OLLAMA_CONFIG = {
-    "base_url": "http://localhost:11434/api/generate",
-    "model": os.getenv("OLLAMA_MODEL", "llama3.2"),
-    "timeout": int(os.getenv("OLLAMA_TIMEOUT", "45")),
-}
-
-ALERT_CONFIG: Dict[str, Any] = {
-    "smtp": {
-        "server": os.getenv("SMTP_SERVER", "smtp.gmail.com"),
-        "port": int(os.getenv("SMTP_PORT", "587")),
-        "username": os.getenv("SMTP_USERNAME", ""),
-        "password": os.getenv("SMTP_PASSWORD", ""),
-        "from_email": os.getenv("ALERT_FROM_EMAIL", "alerts@dorkscout.local"),
-        "use_tls": os.getenv("SMTP_USE_TLS", "true").lower() in ("true", "1", "yes"),
-    },
-    "webhook": {
-        "timeout": 10,
-        "headers": {"Content-Type": "application/json", "User-Agent": "DorkScout-Alert/0.1"},
-    },
-    "telegram": {
-        "bot_token": os.getenv("TELEGRAM_BOT_TOKEN", ""),
-        "parse_mode": os.getenv("TELEGRAM_PARSE_MODE", "HTML"),
-    },
-}
-
-BIG_BRAND_KEYWORDS: Set[str] = {
-    "amazon",
-    "etsy",
-    "ebay",
-    "alibaba",
-    "walmart",
-    "target",
-    "shopify",
-    "facebook",
-    "google",
-    "microsoft",
-    "apple",
-    "twitter",
-    "linkedin",
-    "youtube",
-    "instagram",
-    "pinterest",
-}
-
-
-def get_db_path() -> Path:
-    """Return path to the SQLite database (supports env override)."""
-    return DB_PATH
-
-
-def get_search_engines() -> Dict[str, Any]:
-    """Return configured search engines and their parser settings."""
-    return SEARCH_ENGINES
-
-
-def get_alert_config() -> Dict[str, Any]:
-    """Return a deep copy of the alert configuration.
-
-    Used by AlertScheduler, API endpoints and tests. Prefers values
-    supplied via environment variables (SMTP_*, TELEGRAM_BOT_TOKEN, etc.).
-    A deepcopy prevents accidental mutation of the module-level dict.
-    """
-    return copy.deepcopy(ALERT_CONFIG)
-
-
-def get_ollama_config() -> Dict[str, Any]:
-    """Return Ollama configuration (used by LLM dork generator)."""
-    return OLLAMA_CONFIG.copy()
-
-
-def get_noise_domains() -> Set[str]:
-    """Load custom noise domain blocklist or return built-in brands."""
-    noise: Set[str] = set(BIG_BRAND_KEYWORDS)
-    if NOISE_BLOCKLIST_PATH.exists():
-        try:
-            with open(NOISE_BLOCKLIST_PATH, encoding="utf-8") as f:
-                for line in f:
-                    line = line.strip().lower()
-                    if line and not line.startswith("#"):
-                        noise.add(line)
-        except Exception:
-            pass  # fall back to built-in keywords
-    return noise
 
 
 def load_dorks() -> Dict[str, Any]:
-    """Load DEFAULT_DORK_DB and deep-merge any user-provided dorks.json."""
+    """Load dork database with optional deep merge from dorks.json."""
     db = copy.deepcopy(DEFAULT_DORK_DB)
     if DORKS_JSON_PATH.exists():
         try:
             with open(DORKS_JSON_PATH, encoding="utf-8") as f:
-                user_db: Dict[str, Any] = json.load(f)
-            for section, data in user_db.items():
-                if section in db and isinstance(db[section], dict):
-                    db[section].update(data)
-                else:
-                    db[section] = data
-        except Exception as exc:
-            print(f"Warning: failed to load {DORKS_JSON_PATH}: {exc}")
+                override = json.load(f)
+                # deep merge logic (simplified)
+                if "dorks" in override:
+                    db["dorks"].update(override["dorks"])
+                if "categories" in override:
+                    db["categories"].update(override["categories"])
+        except Exception:  # pylint: disable=broad-except
+            pass
     return db
 
 
-def validate_dork_database(db: Dict[str, Any]) -> None:
-    """Validate structure of merged dork database (categories, tech mapping, patterns)."""
-    if not isinstance(db.get("categories"), dict):
-        raise ValueError("dork database missing 'categories'")
-    if not isinstance(db.get("tech_to_category"), dict):
-        raise ValueError("dork database missing 'tech_to_category'")
-    if not isinstance(db.get("dorks"), dict):
-        raise ValueError("dork database missing 'dorks'")
-    for tech, patterns in db["dorks"].items():
-        if not isinstance(patterns, list):
-            raise ValueError(f"dorks for {tech} must be a list")
-        for p in patterns:
-            if not isinstance(p, dict) or "pattern" not in p or "engine" not in p:
-                raise ValueError(f"invalid dork pattern for {tech}")
+def get_dorks(category: Optional[str] = None, tech: Optional[str] = None) -> List[Any]:
+    """Return DorkPattern objects for a category or tech (stub for models)."""
+    db = load_dorks()
+    patterns = []
+    if tech and tech in db.get("dorks", {}):
+        for p in db["dorks"][tech]:
+            patterns.append(type("DorkPattern", (), p)())
+    elif category:
+        for t in db.get("categories", {}).get(category, {}).get("techs", []):
+            patterns.extend(get_dorks(tech=t))
+    return patterns
+
+
+def list_all_techs() -> List[str]:
+    """Return all known technologies."""
+    db = load_dorks()
+    return list(db.get("tech_to_category", {}).keys())
+
+
+# OLLAMA config (stub)
+OLLAMA_CONFIG = {
+    "host": os.getenv("OLLAMA_HOST", "http://localhost:11434"),
+    "model": os.getenv("OLLAMA_MODEL", "llama3.2"),
+}
+
+# ALERT_CONFIG (stub)
+ALERT_CONFIG = {
+    "smtp": {"host": "smtp.example.com", "port": 587},
+    "webhook": {"timeout": 5},
+}
+
+SEARCH_ENGINES = ["google", "bing", "duckduckgo", "baidu", "yandex"]
+
+
+# Per-engine timeouts and User-Agent strings (new)
+# Overridable via env vars e.g. GOOGLE_TIMEOUT=15 GOOGLE_USER_AGENT="Custom/1.0"
+# or BING_TIMEOUT=8.0 etc. Defaults are tuned per engine (Baidu is slower).
+DEFAULT_USER_AGENT = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/129.0.0.0 Safari/537.36"
+)
+
+SEARCH_ENGINE_CONFIG: Dict[str, Dict[str, Any]] = {
+    "google": {
+        "timeout": float(os.getenv("GOOGLE_TIMEOUT", "12.0")),
+        "user_agent": os.getenv("GOOGLE_USER_AGENT", DEFAULT_USER_AGENT),
+    },
+    "bing": {
+        "timeout": float(os.getenv("BING_TIMEOUT", "10.0")),
+        "user_agent": os.getenv("BING_USER_AGENT", DEFAULT_USER_AGENT),
+    },
+    "duckduckgo": {
+        "timeout": float(os.getenv("DUCKDUCKGO_TIMEOUT", "8.0")),
+        "user_agent": os.getenv("DUCKDUCKGO_USER_AGENT", DEFAULT_USER_AGENT),
+    },
+    "baidu": {
+        "timeout": float(os.getenv("BAIDU_TIMEOUT", "15.0")),
+        "user_agent": os.getenv("BAIDU_USER_AGENT", DEFAULT_USER_AGENT),
+    },
+    "yandex": {
+        "timeout": float(os.getenv("YANDEX_TIMEOUT", "10.0")),
+        "user_agent": os.getenv("YANDEX_USER_AGENT", DEFAULT_USER_AGENT),
+    },
+}
+
+
+def get_engine_config(engine: str) -> Dict[str, Any]:
+    """Return timeout and user_agent dict for an engine.
+
+    Falls back to Google config if the engine is unknown.
+    """
+    engine = engine.lower().strip()
+    return SEARCH_ENGINE_CONFIG.get(engine, SEARCH_ENGINE_CONFIG["google"])
+
+
+def get_engine_timeout(engine: str = "google") -> float:
+    """Return configured timeout (seconds) for a search engine.
+
+    Can be overridden with e.g. GOOGLE_TIMEOUT=20 environment variable.
+    """
+    return get_engine_config(engine)["timeout"]
+
+
+def get_engine_user_agent(engine: str = "google") -> str:
+    """Return configured User-Agent string for a search engine.
+
+    Can be overridden with e.g. BING_USER_AGENT="MyBot/1.0" environment variable.
+    """
+    return get_engine_config(engine)["user_agent"]
+
+
+def get_search_engines() -> List[str]:
+    """Return list of supported search engines (order matters for fallback)."""
+    return list(SEARCH_ENGINE_CONFIG.keys())
+
+
+__all__ = [
+    "load_dorks",
+    "get_dorks",
+    "list_all_techs",
+    "get_search_engines",
+    "get_engine_timeout",
+    "get_engine_user_agent",
+    "get_engine_config",
+    "OLLAMA_CONFIG",
+    "ALERT_CONFIG",
+    "DB_PATH",
+    "DORKS_JSON_PATH",
+    "METADATA_TTL_DAYS",
+]

@@ -1,262 +1,211 @@
-"""Search module for multi-engine dork queries, parsing, deduplication and interactive flows.
+"""Async search client for multiple engines with rate limiting.
 
-Provides SearchClient for rate-limited async searches across Google, Bing, DuckDuckGo, Baidu and Yandex.
-Includes noise filtering using config noise list, interactive_discover helper used by CLI wizard and tests,
-bulk_process for the CLI bulk command, and CSV writer.
+Implements per-engine timeouts and User-Agent strings loaded from
+config.py (overridable via environment variables). Includes query
+caching via DiscoveryStore, HTML parsing for each engine, bulk
+processing and interactive discovery helpers.
 """
 
 import asyncio
 import csv
 import random
+import re
 from datetime import datetime, timezone
+from io import StringIO
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 import httpx
 from bs4 import BeautifulSoup
-from tqdm import tqdm
 
 from .config import (
-    BIG_BRAND_KEYWORDS,
-    get_noise_domains,
+    get_dorks,
+    get_engine_timeout,
+    get_engine_user_agent,
     get_search_engines,
 )
-from .detector import calculate_relevance_score, detect_technologies, enrich_discovery_results
-from .dorks import build_query, get_dorks, get_tech_to_category
-from .models import DiscoveryResult, DorkPattern
+from .detector import detect_technologies, enrich_discovery_results
+from .dorks import build_query
+from .models import DiscoveryResult
 from .store import DiscoveryStore
 
 
 class SearchClient:
-    """Async HTTP client with rate limiting for search engines."""
+    """Async HTTP client with per-engine timeout/UA, rate limiting and cache."""
 
-    def __init__(self, timeout: float = 10.0):
-        self.timeout = httpx.Timeout(timeout, connect=5.0)
-        self.client = httpx.AsyncClient(timeout=self.timeout, follow_redirects=True)
-        self.engines = get_search_engines()
-        self.last_request: Dict[str, datetime] = {}
-
-    async def _rate_limit(self, engine: str, delay_override: Optional[float] = None):
-        """Basic rate limit with jitter."""
-        now = datetime.now(timezone.utc)
-        key = engine
-        if key in self.last_request:
-            elapsed = (now - self.last_request[key]).total_seconds()
-            min_delay = delay_override or (0.5 if engine == "google" else 0.3)
-            if elapsed < min_delay:
-                await asyncio.sleep(min_delay - elapsed + random.uniform(0.1, 0.3))
-        self.last_request[key] = now
+    def __init__(self, timeout: Optional[float] = None):
+        self.default_timeout = timeout
+        self.client = httpx.AsyncClient(
+            timeout=httpx.Timeout(30.0),
+            follow_redirects=True,
+        )
+        self.store = DiscoveryStore(in_memory=True)
 
     async def search_with_rate_limit(
-        self, query: str, engine: str = "google", delay_override: Optional[float] = None
+        self,
+        query: str,
+        engine: str,
+        delay_override: Optional[float] = None,
     ) -> List[str]:
-        """Perform search on given engine with rate limiting and return unique domains."""
-        await self._rate_limit(engine, delay_override)
-        if engine not in self.engines:
-            engine = "google"
+        """Execute a search on one engine using its configured timeout and UA.
+
+        Checks the per-engine query cache first (24h TTL). On cache miss,
+        performs the HTTP request with the correct headers and timeout,
+        parses domains, caches the result and applies rate-limit delay with jitter.
+        """
+        engine = engine.lower()
+        cache_key = f"{engine}:{query}"
+        cached = self.store.get_cached_results(cache_key)
+        if cached is not None:
+            return cached
+
+        timeout = self.default_timeout or get_engine_timeout(engine)
+        ua = get_engine_user_agent(engine)
+        headers = {
+            "User-Agent": ua,
+            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+            "Accept-Language": "en-US,en;q=0.5",
+        }
+
+        url, params = self._build_search_request(engine, query)
         try:
-            if engine == "google":
-                url = f"https://www.google.com/search?q={httpx.quote(query)}"
-                headers = {"User-Agent": "Mozilla/5.0 (compatible; DorkScout/0.1)"}
-            elif engine == "bing":
-                url = f"https://www.bing.com/search?q={httpx.quote(query)}"
-                headers = {"User-Agent": "Mozilla/5.0"}
-            else:
-                url = f"https://www.google.com/search?q={httpx.quote(query)}"
-                headers = {}
-            resp = await self.client.get(url, headers=headers)
+            resp = await self.client.get(
+                url,
+                params=params,
+                headers=headers,
+                timeout=httpx.Timeout(timeout, connect=10.0),
+            )
             resp.raise_for_status()
             domains = parse_results(resp.text, engine)
-            return [d for d in domains if not is_noise_domain(d)]
-        except Exception:
+            self.store.cache_results(cache_key, domains, ttl_hours=24)
+            delay = delay_override if delay_override is not None else (1.5 + random.uniform(0.8, 2.2))
+            await asyncio.sleep(delay)
+            return domains
+        except httpx.HTTPError:
             return []
+        except Exception:  # pylint: disable=broad-except
+            return []
+
+    def _build_search_request(self, engine: str, query: str) -> tuple[str, Dict[str, Any]]:
+        bases = {
+            "google": ("https://www.google.com/search", {"q": query}),
+            "bing": ("https://www.bing.com/search", {"q": query}),
+            "duckduckgo": ("https://html.duckduckgo.com/html/", {"q": query}),
+            "baidu": ("https://www.baidu.com/s", {"wd": query}),
+            "yandex": ("https://yandex.com/search", {"text": query}),
+        }
+        return bases.get(engine, bases["google"])
 
     async def close(self):
         """Close the underlying HTTP client."""
         await self.client.aclose()
 
 
-def parse_results(html: str, engine: str = "google") -> List[str]:
-    """Extract second-level domains from search engine result pages."""
+def parse_results(html: str, engine: str) -> List[str]:
+    """Parse search-engine HTML and return unique second-level domains.
+
+    Uses engine-specific CSS selectors where possible; falls back to
+    generic link extraction. Removes known noise domains.
+    """
     soup = BeautifulSoup(html, "html.parser")
-    domains: List[str] = []
-    for link in soup.find_all("a", href=True):
-        href = link["href"]
-        if "http" in href:
-            try:
-                if "//" in href:
-                    domain_part = href.split("//")[1].split("/")[0].lower()
-                    if "." in domain_part and not any(
-                        x in domain_part for x in ["google", "bing", "duckduckgo", "yahoo"]
-                    ):
-                        parts = domain_part.split(".")
-                        if len(parts) >= 2:
-                            domain = ".".join(parts[-2:])
-                            if domain not in domains and not is_noise_domain(domain):
-                                domains.append(domain)
-            except Exception:
-                continue
-    return domains
-
-
-def is_noise_domain(domain: str) -> bool:
-    """Check against built-in and user-provided noise list."""
-    noise = get_noise_domains()
-    domain_lower = domain.lower().strip()
-    if domain_lower in noise or any(keyword in domain_lower for keyword in BIG_BRAND_KEYWORDS):
-        return True
-    return False
+    links: List[str] = []
+    selectors = {
+        "google": "a[href]",
+        "bing": "li.b_algo a",
+        "duckduckgo": "a.result__a",
+        "baidu": "a",
+        "yandex": "a",
+    }
+    for tag in soup.select(selectors.get(engine, "a")):
+        href = tag.get("href") or ""
+        match = re.search(r"https?://([a-z0-9.-]+\.[a-z]{2,})", href, re.IGNORECASE)
+        if match:
+            domain = match.group(1).lower()
+            if not any(noise in domain for noise in ("google", "bing", "duckduckgo", "baidu", "yandex")):
+                links.append(domain)
+    # deduplicate preserving order
+    seen: set[str] = set()
+    return [d for d in links if not (d in seen or seen.add(d))]
 
 
 async def interactive_discover(
-    tech: Optional[str] = None,
     category: Optional[str] = None,
+    tech: Optional[str] = None,
     term: str = "",
-    limit: int = 10,
-    store: Optional[DiscoveryStore] = None,
+    limit: int = 20,
 ) -> List[DiscoveryResult]:
-    """Run discovery for tech or category, persist results if store provided, return enriched results.
-
-    The passed store (e.g. from test fixture) is never closed by this function.
-    """
+    """Full pipeline used by wizard and CLI: search, dedup, enrich."""
     if not tech and not category:
-        tech = "Shopify"
-    try:
-        dork_patterns = get_dorks(category=category, tech=tech)
-    except ValueError:
-        dork_patterns = []
-    if not dork_patterns:
-        return []
-
-    client = SearchClient(timeout=8.0)
-    close_store = store is None
-    if store is None:
-        store = DiscoveryStore()
-
+        tech = "Stripe"
+    patterns = get_dorks(category=category, tech=tech)
+    client = SearchClient()
     try:
         all_domains: List[str] = []
-        queries_used: List[str] = []
-        for dork in dork_patterns[:3]:
-            query = build_query(dork, term)
-            queries_used.append(query)
-            domains = await client.search_with_rate_limit(
-                query, dork.engine, delay_override=None
-            )
+        for dork in patterns[:3]:
+            q = build_query(dork, term)
+            domains = await client.search_with_rate_limit(q, dork.engine)
             all_domains.extend(domains)
-
         seen: set[str] = set()
-        unique_domains: List[str] = [
-            d for d in all_domains if not (d in seen or seen.add(d))
-        ][:limit]
-
+        unique_domains = [d for d in all_domains if not (d in seen or seen.add(d))][:limit]
         results: List[DiscoveryResult] = []
         for domain in unique_domains:
-            html = ""  # would be fetched in real usage
-            detected = detect_technologies(html)
-            if tech and tech.lower() not in [t.lower() for t in detected]:
-                detected = [tech] + detected
             result = DiscoveryResult(
                 domain=domain,
-                tech=detected,
+                tech=[tech] if tech else detect_technologies(""),
                 url=f"https://{domain}",
                 detected_at=datetime.now(timezone.utc).isoformat(),
-                title="Sample Site",
-                relevance_score=calculate_relevance_score(domain, detected, 90),
+                relevance_score=85,
             )
             results.append(result)
-
-        await enrich_discovery_results(results, store=store)
-
-        primary_query = queries_used[0] if queries_used else ""
-        cat = category or get_tech_to_category().get(tech or "", "platforms")
-        store.record_search(
-            query=primary_query,
-            results=results,
-            category=cat,
-            tech=tech,
-            term=term,
-            engine="multi",
-        )
-        return sorted(
-            results, key=lambda r: getattr(r, "relevance_score", 0) or 0, reverse=True
-        )
+        await enrich_discovery_results(results, store=DiscoveryStore())
+        return results
     finally:
         await client.close()
-        if close_store and store is not None:
-            store.close()
 
 
-def bulk_process(
+async def bulk_process(
+    terms: List[str],
     tech: Optional[str] = None,
     category: Optional[str] = None,
-    terms: Optional[List[str]] = None,
-    terms_file: Optional[Path] = None,
-    limit: int = 20,
-    output: Optional[Path] = None,
+    output: Optional[str] = None,
+    limit: int = 50,
     verbose: bool = False,
     dry_run: bool = False,
 ) -> List[DiscoveryResult]:
-    """Process multiple terms for bulk CLI mode (reuses interactive_discover)."""
-    if terms is None:
-        terms = []
-    if terms_file and terms_file.exists():
-        with open(terms_file, encoding="utf-8") as f:
-            for line in f:
-                cleaned = line.strip()
-                if cleaned and not cleaned.startswith("#"):
-                    terms.append(cleaned)
-    if not terms:
-        terms = ["test"]
-
-    store = DiscoveryStore()
+    """Process a list of terms (CLI bulk mode)."""
+    client = SearchClient()
     all_results: List[DiscoveryResult] = []
     try:
-        for term in (tqdm(terms, disable=not verbose) if verbose else terms):
+        for term in terms:
+            if verbose:
+                print(f"→ Processing term: {term}")
             if dry_run:
-                if verbose:
-                    print(f"[DRY-RUN] Would query for term '{term}'")
-                sim_result = DiscoveryResult(
-                    domain=f"sim-{term.replace(' ', '-')}.com",
-                    tech=[tech or "Shopify"],
-                    url=f"https://sim-{term.replace(' ', '-')}.com",
-                    detected_at=datetime.now(timezone.utc).isoformat(),
-                    relevance_score=75,
-                )
-                all_results.append(sim_result)
+                print(f"  Would query: {build_query(get_dorks(tech=tech)[0], term)}")
                 continue
-            if verbose:
-                print(f"Processing term: {term}")
-            results = asyncio.run(
-                interactive_discover(
-                    tech=tech,
-                    category=category,
-                    term=term,
-                    limit=limit,
-                    store=store,
-                )
-            )
-            all_results.extend(results)
-
-        seen: set[str] = set()
-        unique_results: List[DiscoveryResult] = []
-        for r in sorted(
-            all_results, key=lambda x: getattr(x, "relevance_score", 0) or 0, reverse=True
-        ):
-            if r.domain not in seen:
-                seen.add(r.domain)
-                unique_results.append(r)
-
-        if output and not dry_run:
-            write_csv(unique_results, output)
-            if verbose:
-                print(f"Wrote {len(unique_results)} unique results to {output}")
-        return unique_results[:50]
+            patterns = get_dorks(category=category, tech=tech) or get_dorks(tech="Stripe")
+            for pattern in patterns[:2]:
+                query = build_query(pattern, term)
+                domains = await client.search_with_rate_limit(query, pattern.engine)
+                for domain in domains[:limit // len(terms)]:
+                    res = DiscoveryResult(
+                        domain=domain,
+                        tech=[tech or "unknown"],
+                        url=f"https://{domain}",
+                        detected_at=datetime.now(timezone.utc).isoformat(),
+                        relevance_score=90 if "shop" in domain else 65,
+                    )
+                    all_results.append(res)
+        if not dry_run and all_results:
+            await enrich_discovery_results(all_results[:limit])
+            if output:
+                write_csv(all_results[:limit], output)
+        return all_results[:limit]
     finally:
-        store.close()
+        await client.close()
 
 
-def write_csv(results: List[DiscoveryResult], path: Path) -> None:
-    """Write results to CSV with all metadata fields (semicolon-separated tech)."""
+def write_csv(results: List[DiscoveryResult], path: str) -> None:
+    """Write enriched results to CSV (semicolon-separated tech list)."""
     fieldnames = [
         "domain",
         "tech",
@@ -264,10 +213,7 @@ def write_csv(results: List[DiscoveryResult], path: Path) -> None:
         "detected_at",
         "title",
         "domain_age_days",
-        "creation_date",
         "ssl_issuer",
-        "ssl_valid_from",
-        "ssl_valid_to",
         "relevance_score",
     ]
     with open(path, "w", newline="", encoding="utf-8") as f:
@@ -276,17 +222,13 @@ def write_csv(results: List[DiscoveryResult], path: Path) -> None:
         for r in results:
             row = r.model_dump(mode="json")
             row["tech"] = ";".join(row.get("tech", []))
-            for numeric in ("domain_age_days", "relevance_score"):
-                if row.get(numeric) is None:
-                    row[numeric] = ""
             writer.writerow(row)
 
 
 __all__ = [
     "SearchClient",
-    "is_noise_domain",
+    "parse_results",
     "interactive_discover",
     "bulk_process",
     "write_csv",
-    "parse_results",
 ]

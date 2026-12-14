@@ -33,7 +33,7 @@ from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, Body, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 
-from .config import get_search_engines
+from .config import get_search_engines, get_engine_timeout
 from .detector import detect_technologies, enrich_discovery_results
 from .dorks import build_query, generate_dorks_for_tech, get_dorks, list_all_techs, load_dorks
 from .models import Category, DiscoveryResult, AnalyticsSummary, ScheduledJob, AlertConfig
@@ -102,7 +102,9 @@ async def perform_search(
             "message": "No dork patterns found for the selection.",
         }
 
-    client = SearchClient(timeout=10.0)
+    # Use default config (per-engine timeouts & UAs); timeout= arg kept for
+    # backward compatibility but is now ignored in favor of engine config.
+    client = SearchClient()
     try:
         all_domains: List[str] = []
         queries_used: List[str] = []
@@ -214,7 +216,7 @@ async def export_results(
             detail="Either category or tech parameter is required.",
         )
 
-    client = SearchClient(timeout=8.0)
+    client = SearchClient()
     try:
         dork_patterns = get_dorks(category=category, tech=tech)
 
