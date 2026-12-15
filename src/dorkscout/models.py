@@ -1,37 +1,35 @@
-"""Pydantic models used throughout Dork Scout.
+"""Pydantic models for Dork Scout.
 
-Defines all data structures: dork patterns, discovery results with enrichment,
-persistent store models, scheduled jobs, alert payloads and analytics.
-Consistent with existing Pydantic v2 style, Field usage and JSON modes.
+All models use Pydantic v2 style. DorkPattern now explicitly requires
+the 'tech' field; callers have been updated to always supply it.
 """
 
-from datetime import datetime, timezone
-import uuid
-from typing import Any, Dict, List, Optional
+from datetime import datetime
+from typing import Any, Dict, List, Literal, Optional
 
 from pydantic import BaseModel, Field
 
 
+class DorkPattern(BaseModel):
+    """A single validated search dork."""
+
+    tech: str = Field(..., description="Technology this dork targets")
+    pattern: str = Field(..., description="The raw dork string (may contain operators)")
+    category: str = Field(..., description="Category the tech belongs to")
+    engine: Literal["google", "bing", "duckduckgo", "baidu", "yandex"] = "google"
+
+
 class Category(BaseModel):
-    """Category metadata for UI and dork grouping."""
+    """Metadata for one category (used by UI and list command)."""
 
     id: str
     name: str
     icon: str
-    description: str
-
-
-class DorkPattern(BaseModel):
-    """A single search dork with its engine and metadata."""
-
-    pattern: str
-    engine: str = "google"
-    category: Optional[str] = None
-    tech: str
+    description: Optional[str] = None
 
 
 class DiscoveryResult(BaseModel):
-    """Enriched discovery result with tech, metadata and relevance."""
+    """Enriched discovery result with optional metadata and relevance."""
 
     domain: str
     tech: List[str] = Field(default_factory=list)
@@ -43,7 +41,13 @@ class DiscoveryResult(BaseModel):
     ssl_issuer: Optional[str] = None
     ssl_valid_from: Optional[str] = None
     ssl_valid_to: Optional[str] = None
-    relevance_score: Optional[float] = Field(default=50.0, ge=0.0, le=100.0)
+    relevance_score: Optional[int] = Field(None, ge=0, le=100)
+
+    def model_dump(self, *args: Any, **kwargs: Any) -> Dict[str, Any]:
+        data = super().model_dump(*args, **kwargs)
+        if isinstance(data.get("tech"), list):
+            data["tech"] = ";".join(data["tech"]) if "csv" in str(kwargs.get("mode")) else data["tech"]
+        return data
 
 
 class SearchHistory(BaseModel):
@@ -51,91 +55,52 @@ class SearchHistory(BaseModel):
 
     query: str
     results_count: int
-    timestamp: datetime = Field(
-        default_factory=lambda: datetime.now(timezone.utc)
-    )
+    timestamp: datetime
     category: Optional[str] = None
     tech: Optional[str] = None
     term: Optional[str] = None
-    engine: str = "multi"
 
 
 class StoredDomain(BaseModel):
-    """Persisted unique domain with history and enrichment."""
+    """Persisted unique domain with history."""
 
     domain: str
     tech: List[str] = Field(default_factory=list)
-    first_seen: datetime = Field(
-        default_factory=lambda: datetime.now(timezone.utc)
-    )
-    last_seen: datetime = Field(
-        default_factory=lambda: datetime.now(timezone.utc)
-    )
+    first_seen: datetime
+    last_seen: datetime
     seen_count: int = 1
-    title: Optional[str] = None
-    domain_age_days: Optional[int] = None
-    ssl_issuer: Optional[str] = None
-    relevance_score: Optional[float] = None
+    relevance_score: Optional[int] = None
 
 
 class AlertConfig(BaseModel):
-    """Configuration for how to deliver an alert."""
+    """Configuration for an alert channel."""
 
-    alert_type: str = Field(..., pattern="^(email|webhook|telegram)$")
+    alert_type: Literal["email", "webhook", "telegram"] = "webhook"
     target: str
 
 
 class ScheduledJob(BaseModel):
-    """A persisted monitoring job with schedule and alert config."""
+    """Persistent monitoring job."""
 
-    id: str = Field(default_factory=lambda: str(uuid.uuid4()))
+    id: str = Field(default_factory=lambda: datetime.now().strftime("job-%Y%m%d%H%M%S%f"))
     name: str
     tech: str
     term: str
-    interval_hours: int = Field(..., gt=0)
+    interval_hours: int = 24
     alert: AlertConfig
     last_run: Optional[datetime] = None
     last_alerted: Optional[datetime] = None
-    is_active: bool = True
-
-
-class AlertPayload(BaseModel):
-    """Structured data passed to alert delivery functions.
-
-    Used by scheduler for email/webhook/Telegram formatting and
-    explicitly validated in tests (including all enriched
-    DiscoveryResult fields).
-    """
-
-    job_id: str
-    job_name: str
-    tech: str
-    term: str
-    fresh_domains: List[str]
-    results: List[DiscoveryResult]
-    timestamp: str
-    total_fresh: int
-    alert_type: str
 
 
 class AnalyticsSummary(BaseModel):
-    """Response shape for the /api/analytics endpoint."""
+    """Analytics payload for dashboard (supports filters)."""
 
     total_domains: int
     tech_distribution: Dict[str, int]
     top_techs: List[Dict[str, Any]]
     last_updated: str
-    applied_filters: Dict[str, Any] = Field(default_factory=dict)
+    applied_filters: Dict[str, Any]
 
 
-__all__ = [
-    "Category",
-    "DorkPattern",
-    "DiscoveryResult",
-    "SearchHistory",
-    "StoredDomain",
-    "AlertConfig",
-    "ScheduledJob",
-    "AlertPayload",
-    "AnalyticsSummary",
-]
+# Resolve forward reference
+ScheduledJob.model_rebuild()
