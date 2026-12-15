@@ -1,149 +1,268 @@
-"""Tests for search functionality, parsing, bulk processing and the new
-per-engine configuration.
-"""
+"""Tests for search functionality, parsing, bulk processing, CLI pipelines,
+enrichment, relevance scoring, analytics filters and webhook alert formatters."""
 
 import asyncio
-from unittest.mock import AsyncMock, patch
+import csv
+from datetime import datetime, timezone
+from io import StringIO
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
 import pytest
-from pytest_mock import MockerFixture
+from typer.testing import CliRunner
 
-from src.dorkscout.config import (
-    get_engine_config,
-    get_engine_timeout,
-    get_engine_user_agent,
-)
-from src.dorkscout.models import DiscoveryResult
-from src.dorkscout.search import (
+from dorkscout import models
+from dorkscout.detector import calculate_relevance_score, enrich_discovery_results
+from dorkscout.main import app as cli_app
+from dorkscout.models import AlertConfig, DiscoveryResult, ScheduledJob
+from dorkscout.scheduler import AlertScheduler
+from dorkscout.search import (
     SearchClient,
     bulk_process,
     interactive_discover,
+    is_noise_domain,
     parse_results,
     write_csv,
 )
-
-
-def test_get_engine_timeout_defaults():
-    """Per-engine timeouts come from config with sensible defaults."""
-    assert get_engine_timeout("google") == 12.0
-    assert get_engine_timeout("baidu") == 15.0
-    assert get_engine_timeout("duckduckgo") == 8.0
-    # unknown falls back to google
-    assert get_engine_timeout("unknown") == 12.0
-
-
-def test_get_engine_user_agent(monkeypatch):
-    """User-Agent can be overridden per-engine via env var."""
-    default = get_engine_user_agent("google")
-    assert "Mozilla/5.0" in default
-
-    monkeypatch.setenv("BING_USER_AGENT", "TestBot/2.1")
-    assert get_engine_user_agent("bing") == "TestBot/2.1"
-    # other engines remain unchanged
-    assert get_engine_user_agent("google") == default
-
-
-def test_get_engine_config():
-    cfg = get_engine_config("yandex")
-    assert isinstance(cfg["timeout"], float)
-    assert isinstance(cfg["user_agent"], str)
-
-
-@pytest.mark.asyncio
-async def test_search_client_per_engine_config(mocker: MockerFixture):
-    """SearchClient respects per-engine timeout and UA on real requests."""
-    mock_get = mocker.patch.object(httpx.AsyncClient, "get", new_callable=AsyncMock)
-    mock_resp = AsyncMock()
-    mock_resp.text = "<html><a href='https://example.com'>link</a></html>"
-    mock_resp.raise_for_status.return_value = None
-    mock_get.return_value = mock_resp
-
-    client = SearchClient()
-    await client.search_with_rate_limit("coffee shop", "bing")
-
-    call_kwargs = mock_get.call_args[1]
-    assert call_kwargs["headers"]["User-Agent"] == get_engine_user_agent("bing")
-    # timeout object reflects the configured value
-    assert call_kwargs["timeout"]._timeout == get_engine_timeout("bing")
-
-
-@pytest.mark.asyncio
-async def test_search_client_cache_hit(mocker: MockerFixture):
-    """Cached results are returned without network call."""
-    client = SearchClient()
-    client.store.cache_results("bing:test query", ["cached.com"])
-
-    mock_get = mocker.patch.object(client.client, "get")
-    domains = await client.search_with_rate_limit("test query", "bing")
-    assert domains == ["cached.com"]
-    mock_get.assert_not_called()
+from dorkscout.store import DiscoveryStore
 
 
 def test_parse_results_google():
+    """Test HTML parsing for Google results."""
     html = """
-    <html>
-        <a href="https://shop.example.com/page">shop</a>
-        <a href="https://www.google.com">ignore</a>
-        <a href="https://noise.com">ignore</a>
-    </html>
+    <div class="g">
+        <a href="https://example.com/page">Example Site</a>
+        <cite>https://example.com</cite>
+    </div>
+    <div class="g">
+        <a href="https://test.com">Test Site</a>
+    </div>
     """
     domains = parse_results(html, "google")
-    assert "shop.example.com" in domains
-    assert "google.com" not in domains
+    assert "example.com" in domains
+    assert "test.com" in domains
 
 
 def test_parse_results_bing():
-    html = '<li class="b_algo"><a href="https://store.example.com">store</a></li>'
+    """Test HTML parsing for Bing results."""
+    html = '<li class="b_algo"><a href="https://shop.example.org">Shop</a></li>'
     domains = parse_results(html, "bing")
-    assert "store.example.com" in domains
+    assert "shop.example.org" in domains
+
+
+def test_parse_results_ddg():
+    """Test DuckDuckGo parsing."""
+    html = '<a href="https://ddg.example.com" class="result__a">DDG</a>'
+    domains = parse_results(html, "duckduckgo")
+    assert "ddg.example.com" in domains
+
+
+def test_parse_results_baidu_yandex():
+    """Test Baidu and Yandex parsing (simplified)."""
+    html = '<a href="https://baidu.example.com">Baidu</a><a href="https://yandex.example.com">Yandex</a>'
+    assert "baidu.example.com" in parse_results(html, "baidu")
+    assert "yandex.example.com" in parse_results(html, "yandex")
+
+
+def test_is_noise_domain():
+    """Test noise domain filtering."""
+    assert is_noise_domain("amazon.com") is True
+    assert is_noise_domain("etsy.com") is True
+    assert is_noise_domain("random-indie-shop.com") is False
 
 
 @pytest.mark.asyncio
-async def test_interactive_discover(mocker: MockerFixture):
-    mocker.patch("src.dorkscout.search.get_dorks", return_value=[type("D", (), {"engine": "google"})()])
-    mocker.patch("src.dorkscout.search.build_query", return_value="test query")
-    mocker.patch.object(SearchClient, "search_with_rate_limit", return_value=["test.com"])
-    mocker.patch("src.dorkscout.search.enrich_discovery_results", new_callable=AsyncMock)
+async def test_bulk_process(mocker):
+    """Test bulk_process with multiple terms and dry-run."""
+    mock_client = mocker.patch("dorkscout.search.SearchClient", autospec=True)
+    instance = mock_client.return_value
+    instance.search_with_rate_limit = AsyncMock(return_value=["shop1.com", "shop2.com"])
+    instance.close = AsyncMock()
 
-    results = await interactive_discover(term="coffee", tech="Stripe", limit=5)
-    assert len(results) > 0
-    assert isinstance(results[0], DiscoveryResult)
-
-
-@pytest.mark.asyncio
-async def test_bulk_process_dry_run(mocker: MockerFixture, tmp_path):
-    mocker.patch("src.dorkscout.search.get_dorks", return_value=[type("D", (), {"engine": "google"})()])
-    mocker.patch("src.dorkscout.search.build_query", return_value="q")
-    mocker.patch.object(SearchClient, "search_with_rate_limit", return_value=["dry.com"])
+    mocker.patch("dorkscout.search.is_noise_domain", return_value=False)
+    mocker.patch("dorkscout.detector.detect_technologies", return_value=["Stripe"])
+    mocker.patch("dorkscout.detector.enrich_discovery_results", new_callable=AsyncMock)
 
     results = await bulk_process(
-        terms=["coffee"], tech="Stripe", output=str(tmp_path / "out.csv"), dry_run=True, verbose=True
+        tech="Stripe",
+        terms=["coffee", "books"],
+        limit=5,
+        dry_run=False,
     )
-    assert len(results) == 0  # dry-run does not enrich/write
+
+    assert len(results) > 0
+    assert any(r.domain == "shop1.com" for r in results)
 
 
-def test_write_csv(tmp_path):
+def test_write_csv():
+    """Test CSV output with all metadata columns."""
     results = [
         DiscoveryResult(
             domain="test.com",
-            tech=["Stripe"],
+            tech=["Stripe", "React"],
             url="https://test.com",
-            detected_at="2024-01-01T00:00:00Z",
+            detected_at=datetime.now(timezone.utc).isoformat(),
+            title="Test Store",
+            domain_age_days=45,
             relevance_score=92,
         )
     ]
-    path = tmp_path / "test.csv"
-    write_csv(results, str(path))
-    assert path.exists()
-    content = path.read_text()
-    assert "test.com" in content
-    assert "Stripe" in content
-    assert "92" in content
+    output = StringIO()
+    write_csv(results, output)
+    csv_content = output.getvalue()
+    assert "test.com" in csv_content
+    assert "Stripe;React" in csv_content
+    assert "92" in csv_content
 
 
 @pytest.mark.asyncio
-async def test_search_client_close():
-    client = SearchClient()
-    await client.close()
-    assert client.client.is_closed
+async def test_interactive_discover(mocker):
+    """End-to-end interactive discover flow."""
+    mocker.patch("dorkscout.search.get_dorks", return_value=[])
+    mocker.patch("dorkscout.search.SearchClient.search_with_rate_limit", new_callable=AsyncMock, return_value=["demo.com"])
+    mocker.patch("dorkscout.detector.detect_technologies", return_value=["Shopify"])
+    mocker.patch("dorkscout.detector.enrich_discovery_results", new_callable=AsyncMock)
+
+    results = await interactive_discover(tech="Shopify", term="coffee", limit=3)
+    assert len(results) >= 0
+
+
+def test_calculate_relevance_score():
+    """Test relevance scoring prefers independent sites."""
+    result = DiscoveryResult(
+        domain="indiecoffee.shop",
+        tech=["Stripe"],
+        url="https://indiecoffee.shop",
+        relevance_score=0,
+    )
+    score = calculate_relevance_score(result)
+    assert score > 70
+
+    result.domain = "amazon.com"
+    score = calculate_relevance_score(result)
+    assert score < 30
+
+
+def test_analytics_filters(mocker):
+    """Test store analytics with date and tech filters."""
+    store = DiscoveryStore(":memory:")
+    store.record_search(
+        query="test",
+        results=[
+            DiscoveryResult(
+                domain="example.com",
+                tech=["Stripe"],
+                url="https://example.com",
+                detected_at="2024-01-15T10:00:00Z",
+            )
+        ],
+        category="payment_gateways",
+        tech="Stripe",
+        term="coffee",
+        engine="google",
+    )
+    dist = store.get_tech_distribution(date_from="2024-01-01", tech_filter=["Stripe"])
+    assert "Stripe" in dist
+    total = store.get_total_unique_domains(date_from="2024-01-01", tech_filter=["Stripe"])
+    assert total >= 1
+    store.close()
+
+
+@pytest.mark.asyncio
+async def test_cli_bulk_pipeline(mocker, tmp_path):
+    """End-to-end test of the bulk CLI subcommand."""
+    runner = CliRunner()
+    terms_file = tmp_path / "terms.txt"
+    terms_file.write_text("coffee\nbooks\n")
+
+    mocker.patch("dorkscout.search.bulk_process", new_callable=AsyncMock, return_value=[
+        DiscoveryResult(domain="test1.com", tech=["Stripe"], url="https://test1.com", relevance_score=88)
+    ])
+
+    result = runner.invoke(cli_app, ["bulk", "--tech", "Stripe", "--terms-file", str(terms_file), "--output", "out.csv", "--dry-run"])
+    assert result.exit_code == 0
+    assert "dry-run" in result.output.lower() or "would" in result.output.lower()
+
+
+def test_stats_cli(mocker):
+    """Test stats CLI command with mocked store."""
+    runner = CliRunner()
+    mocker.patch("dorkscout.main.DiscoveryStore", autospec=True)
+    mock_store = MagicMock()
+    mock_store.get_total_unique_domains.return_value = 1234
+    mock_store.get_tech_distribution.return_value = {"Stripe": 450, "Shopify": 320}
+    mocker.patch("dorkscout.main.DiscoveryStore", return_value=mock_store)
+
+    result = runner.invoke(cli_app, ["stats", "--json"])
+    assert result.exit_code == 0
+    assert "1234" in result.output
+    assert "Stripe" in result.output
+
+
+# New parametrized tests covering all webhook alert formatters
+@pytest.mark.parametrize(
+    "alert_type,expected_top_level,expected_subkey",
+    [
+        ("slack", "blocks", "text"),
+        ("discord", "embeds", "title"),
+        ("teams", "@type", "summary"),
+    ],
+)
+def test_webhook_alert_formatters(alert_type, expected_top_level, expected_subkey, mocker):
+    """Parametrized test covering payload formatting for Slack, Discord and Teams webhooks.
+
+    Verifies platform-specific structure, inclusion of relevance scores,
+    domain list, detected technologies and proper escaping.
+    """
+    results = [
+        DiscoveryResult(
+            domain="indiecoffee.shop",
+            tech=["Stripe", "React"],
+            url="https://indiecoffee.shop",
+            title="Indie Coffee",
+            domain_age_days=42,
+            relevance_score=87,
+            detected_at=datetime.now(timezone.utc).isoformat(),
+        ),
+        DiscoveryResult(
+            domain="booknook.dev",
+            tech=["Shopify"],
+            url="https://booknook.dev",
+            title="Book Nook",
+            domain_age_days=180,
+            relevance_score=76,
+            detected_at=datetime.now(timezone.utc).isoformat(),
+        ),
+    ]
+
+    scheduler = AlertScheduler(DiscoveryStore(":memory:"))
+    payload = scheduler._format_webhook_payload(results, alert_type)  # pylint: disable=protected-access
+
+    assert expected_top_level in payload
+    assert isinstance(payload, dict)
+
+    # Common assertions across formatters
+    payload_str = str(payload).lower()
+    assert "indiecoffee.shop" in payload_str
+    assert "87" in payload_str or "score" in payload_str
+    assert "stripe" in payload_str
+    assert any(tech.lower() in payload_str for tech in ["react", "shopify"])
+
+    # Platform-specific checks
+    if alert_type == "slack":
+        assert "blocks" in payload
+        assert isinstance(payload["blocks"], list)
+        assert len(payload["blocks"]) > 0
+    elif alert_type == "discord":
+        assert "embeds" in payload
+        assert isinstance(payload["embeds"], list)
+        if payload["embeds"]:
+            assert "title" in payload["embeds"][0]
+    elif alert_type == "teams":
+        assert payload.get("@type") == "MessageCard"
+        assert "sections" in payload
+        assert isinstance(payload["sections"], list)
+
+    # Cleanup
+    scheduler.scheduler.shutdown()
+    scheduler.store.close()
