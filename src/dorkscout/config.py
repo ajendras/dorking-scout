@@ -38,164 +38,154 @@ DEFAULT_DORK_DB: Dict[str, Any] = {
             "name": "Payment Gateways",
             "icon": "💳",
             "description": "Popular payment processors and gateways",
-            "technologies": {
-                "Stripe": {
+            "techs": {
+                "stripe": {
                     "name": "Stripe",
-                    "dorks": [
-                        {"pattern": '"powered by stripe" OR "stripe.com" OR "checkout.stripe"', "engine": "google", "category": "payment_gateways"},
-                        {"pattern": 'intitle:"stripe" inurl:checkout', "engine": "bing", "category": "payment_gateways"}
-                    ]
+                    "patterns": [
+                        {
+                            "pattern": '"stripe" OR "powered by stripe" OR "checkout.stripe.com"',
+                            "engine": "google",
+                            "category": "payment_gateways",
+                        },
+                        {
+                            "pattern": 'inurl:stripe.com "pay"',
+                            "engine": "google",
+                            "category": "payment_gateways",
+                        },
+                    ],
                 },
-                "PayPal": {
+                "paypal": {
                     "name": "PayPal",
-                    "dorks": [
-                        {"pattern": '"paypal" "checkout" -site:paypal.com', "engine": "google", "category": "payment_gateways"}
-                    ]
-                }
-            }
+                    "patterns": [
+                        {
+                            "pattern": '"powered by paypal" OR "paypal.com/checkout"',
+                            "engine": "google",
+                            "category": "payment_gateways",
+                        },
+                    ],
+                },
+            },
         },
         "platforms": {
             "id": "platforms",
-            "name": "Platforms & CMS",
-            "icon": "🛠️",
-            "description": "E-commerce platforms, CMS and hosting",
-            "technologies": {
-                "Shopify": {
+            "name": "Platforms",
+            "icon": "🛠",
+            "description": "CMS, e-commerce platforms and tech stacks",
+            "techs": {
+                "shopify": {
                     "name": "Shopify",
-                    "dorks": [
-                        {"pattern": '".myshopify.com" OR "powered by shopify"', "engine": "google", "category": "platforms"}
-                    ]
-                }
-            }
+                    "patterns": [
+                        {
+                            "pattern": '".myshopify.com" OR "powered by shopify"',
+                            "engine": "google",
+                            "category": "platforms",
+                        },
+                    ],
+                },
+            },
         },
         "niches": {
             "id": "niches",
             "name": "Product Niches",
             "icon": "📦",
-            "description": "Specialized product verticals",
-            "technologies": {
+            "description": "Specific product categories and verticals",
+            "techs": {
                 "coffee": {
                     "name": "Coffee Shops",
-                    "dorks": [
-                        {"pattern": 'intitle:"coffee" "shopify" OR "woocommerce"', "engine": "google", "category": "niches"}
-                    ]
-                }
-            }
+                    "patterns": [
+                        {
+                            "pattern": '"coffee" intitle:"shop" -site:starbucks.com',
+                            "engine": "google",
+                            "category": "niches",
+                        },
+                    ],
+                },
+            },
         },
         "documents": {
             "id": "documents",
             "name": "Documents",
             "icon": "📄",
             "description": "Advanced operators for PDFs, contracts, resumes",
-            "technologies": {
+            "techs": {
                 "reports": {
                     "name": "Financial Reports",
-                    "dorks": [
-                        {"pattern": 'filetype:pdf intitle:"financial" OR "annual report"', "engine": "google", "category": "documents"}
-                    ]
-                }
-            }
-        }
+                    "patterns": [
+                        {
+                            "pattern": 'filetype:pdf intitle:"financial report"',
+                            "engine": "google",
+                            "category": "documents",
+                        },
+                    ],
+                },
+            },
+        },
     },
     "tech_to_category": {
         "stripe": "payment_gateways",
         "paypal": "payment_gateways",
         "shopify": "platforms",
         "coffee": "niches",
-        "reports": "documents"
-    }
+        "reports": "documents",
+    },
 }
 
+SEARCH_ENGINES: Dict[str, Dict[str, Any]] = {
+    "google": {
+        "url": "https://www.google.com/search",
+        "params": {"q": "", "num": 10},
+        "timeout": 10.0,
+        "user_agent": "Mozilla/5.0 (compatible; DorkScoutBot/0.1; +https://github.com/ajendras/dorking-scout)",
+        "parser": "google",
+    },
+    "bing": {
+        "url": "https://www.bing.com/search",
+        "params": {"q": ""},
+        "timeout": 10.0,
+        "user_agent": "Mozilla/5.0 (compatible; DorkScoutBot/0.1)",
+        "parser": "bing",
+    },
+    "duckduckgo": {
+        "url": "https://html.duckduckgo.com/html",
+        "params": {"q": ""},
+        "timeout": 10.0,
+        "user_agent": "Mozilla/5.0 (compatible; DorkScoutBot/0.1)",
+        "parser": "duckduckgo",
+    },
+    "baidu": {
+        "url": "https://www.baidu.com/s",
+        "params": {"wd": ""},
+        "timeout": 12.0,
+        "user_agent": "Mozilla/5.0 (compatible; DorkScoutBot/0.1)",
+        "parser": "baidu",
+    },
+    "yandex": {
+        "url": "https://yandex.com/search",
+        "params": {"text": ""},
+        "timeout": 12.0,
+        "user_agent": "Mozilla/5.0 (compatible; DorkScoutBot/0.1)",
+        "parser": "yandex",
+    },
+}
 
-def load_dorks() -> Dict[str, Any]:
-    """Load dork database with optional deep merge from dorks.json."""
-    db = copy.deepcopy(DEFAULT_DORK_DB)
-    if DORKS_JSON_PATH.exists():
-        try:
-            with open(DORKS_JSON_PATH, encoding="utf-8") as f:
-                override = json.load(f)
-            # deep merge logic (categories and tech_to_category)
-            if "categories" in override:
-                for cat, data in override["categories"].items():
-                    if cat in db["categories"]:
-                        db["categories"][cat].update(data)
-                    else:
-                        db["categories"][cat] = data
-            if "tech_to_category" in override:
-                db["tech_to_category"].update(override["tech_to_category"])
-        except Exception:  # pylint: disable=broad-except
-            pass  # fall back to defaults
-    return db
+OLLAMA_CONFIG: Dict[str, Any] = {
+    "url": os.getenv("OLLAMA_URL", "http://localhost:11434/api/generate"),
+    "model": os.getenv("OLLAMA_MODEL", "llama3.2"),
+    "timeout": 60,
+}
 
-
-def get_dorks(category: Optional[str] = None, tech: Optional[str] = None) -> List[Any]:
-    """Return DorkPattern objects for a category or specific technology.
-
-    If both are None, returns patterns from all categories.
-    Validation happens via Pydantic models imported from .models.
-    """
-    db = load_dorks()
-    patterns = []
-    from .models import DorkPattern  # avoid circular import at top level
-
-    if tech:
-        tech_lower = tech.lower()
-        t2c = db.get("tech_to_category", {})
-        cat = t2c.get(tech_lower)
-        if cat and cat in db.get("categories", {}):
-            tech_data = (
-                db["categories"][cat]
-                .get("technologies", {})
-                .get(tech, {})
-            )
-            for p in tech_data.get("dorks", []):
-                patterns.append(DorkPattern.model_validate(p))
-        return patterns
-
-    if category and category in db.get("categories", {}):
-        for tech_data in db["categories"][category].get("technologies", {}).values():
-            for p in tech_data.get("dorks", []):
-                patterns.append(DorkPattern.model_validate(p))
-        return patterns
-
-    # all patterns
-    for cat_data in db.get("categories", {}).values():
-        for tech_data in cat_data.get("technologies", {}).values():
-            for p in tech_data.get("dorks", []):
-                patterns.append(DorkPattern.model_validate(p))
-    return patterns
-
-
-def get_search_engines() -> List[str]:
-    """Return list of supported search engines (consistent ordering)."""
-    return ["google", "bing", "duckduckgo", "baidu", "yandex"]
-
-
-def get_engine_timeout(engine: str) -> float:
-    """Return per-engine timeout (with sensible defaults)."""
-    timeouts = {
-        "google": 12.0,
-        "bing": 10.0,
-        "duckduckgo": 8.0,
-        "baidu": 15.0,
-        "yandex": 10.0,
-    }
-    return timeouts.get(engine.lower(), 10.0)
-
-
-# Alert configuration (SMTP, webhook, Telegram). Credentials can be
-# overridden via environment variables.
 ALERT_CONFIG: Dict[str, Any] = {
     "smtp": {
         "host": os.getenv("SMTP_HOST", "smtp.gmail.com"),
         "port": int(os.getenv("SMTP_PORT", "587")),
         "user": os.getenv("SMTP_USER", ""),
         "password": os.getenv("SMTP_PASSWORD", ""),
-        "from": os.getenv("ALERT_FROM_EMAIL", "alerts@dorkscout.local"),
+        "from_email": os.getenv("ALERT_FROM_EMAIL", "no-reply@dorkscout.local"),
+        "use_tls": True,
     },
     "webhook": {
         "timeout": 10.0,
-        "headers": {"Content-Type": "application/json"},
+        "headers": {"Content-Type": "application/json", "User-Agent": "DorkScout/0.1"},
     },
     "telegram": {
         "bot_token": os.getenv("TELEGRAM_BOT_TOKEN", ""),
@@ -203,24 +193,68 @@ ALERT_CONFIG: Dict[str, Any] = {
     },
 }
 
+BIG_BRAND_KEYWORDS: List[str] = [
+    "amazon",
+    "ebay",
+    "etsy",
+    "walmart",
+    "target",
+    "bestbuy",
+    "aliexpress",
+    "shopify",
+    "bigcartel",
+    "squarespace",
+    "wordpress.com",
+    "blogspot",
+    "facebook",
+    "instagram",
+    "twitter",
+    "linkedin",
+    "youtube",
+]
+
+def get_search_engines() -> Dict[str, Dict[str, Any]]:
+    """Return a copy of the search engines configuration."""
+    return copy.deepcopy(SEARCH_ENGINES)
+
+
+def get_engine_timeout(engine: str = "google") -> float:
+    """Return timeout for a given engine."""
+    engines = get_search_engines()
+    return engines.get(engine.lower(), {}).get("timeout", 10.0)
+
+
+def get_engine_config(engine: str) -> Dict[str, Any]:
+    """Return configuration for a specific search engine.
+
+    Added for backward compatibility with tests/test_search.py that
+    imports this name.
+    """
+    engines = get_search_engines()
+    key = engine.lower()
+    if key in engines:
+        return engines[key]
+    return {
+        "url": "https://www.google.com/search",
+        "timeout": 10.0,
+        "user_agent": "DorkScout/0.1",
+        "parser": "google",
+    }
+
 
 def get_alert_config() -> Dict[str, Any]:
-    """Return a deep copy of alert settings (safe for scheduler)."""
+    """Return a deep copy of alert configuration (SMTP, webhook, telegram)."""
     return copy.deepcopy(ALERT_CONFIG)
 
 
 def get_db_path() -> Path:
-    """Return path to SQLite database (respects DORKSCOUT_DB_PATH)."""
+    """Return path to the SQLite database."""
     return DB_PATH
 
 
-def get_noise_domains() -> Set[str]:
-    """Load custom noise blocklist or fall back to built-in set."""
-    noise = {
-        "example.com", "localhost", "test.com", "amazon.com", "etsy.com",
-        "shopify.com", "facebook.com", "twitter.com", "linkedin.com",
-        "instagram.com", "pinterest.com", "youtube.com", "wikipedia.org",
-    }
+def load_noise_domains() -> Set[str]:
+    """Load custom noise domains from blocklist file if present."""
+    noise = set(BIG_BRAND_KEYWORDS)
     if NOISE_BLOCKLIST_PATH.exists():
         try:
             with open(NOISE_BLOCKLIST_PATH, encoding="utf-8") as f:
@@ -228,15 +262,32 @@ def get_noise_domains() -> Set[str]:
                     line = line.strip()
                     if line and not line.startswith("#"):
                         noise.add(line.lower())
-        except Exception:  # pylint: disable=broad-except
+        except Exception:
             pass
     return noise
 
 
-def validate_dork_database(db: Dict[str, Any]) -> None:
-    """Basic validation of the merged dork database."""
-    if not isinstance(db.get("categories"), dict):
-        raise ValueError("Invalid dork database: missing categories")
-    if not isinstance(db.get("tech_to_category"), dict):
-        raise ValueError("Invalid dork database: missing tech_to_category")
-    # further validation performed by Pydantic models in dorks.py
+NOISE_DOMAINS = load_noise_domains()
+
+
+def get_big_brand_keywords() -> List[str]:
+    return BIG_BRAND_KEYWORDS[:]
+
+
+__all__ = [
+    "DEFAULT_DORK_DB",
+    "SEARCH_ENGINES",
+    "OLLAMA_CONFIG",
+    "ALERT_CONFIG",
+    "DB_PATH",
+    "METADATA_TTL_DAYS",
+    "BIG_BRAND_KEYWORDS",
+    "NOISE_DOMAINS",
+    "get_search_engines",
+    "get_engine_timeout",
+    "get_engine_config",
+    "get_alert_config",
+    "get_db_path",
+    "load_noise_domains",
+    "get_big_brand_keywords",
+]
