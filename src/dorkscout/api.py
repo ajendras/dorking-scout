@@ -21,6 +21,11 @@ Endpoints:
 
 All endpoints validate input, handle errors gracefully and respect rate limits.
 Search is intentionally limited in scope to keep responses under 4 seconds.
+
+The router is protected by configurable API key auth middleware (see
+config.py: ENABLE_API_KEY_AUTH and DORKSCOUT_API_KEY). When enabled,
+all /api/* routes require a valid X-API-Key header or ?api_key= query param.
+Disabled by default for local development.
 """
 
 import csv
@@ -30,10 +35,16 @@ from datetime import datetime, timezone
 from io import StringIO
 from typing import Any, Dict, List, Optional
 
-from fastapi import APIRouter, Body, HTTPException, Query, Request
+from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.security import APIKeyHeader
 
-from .config import get_search_engines, get_engine_timeout
+from .config import (
+    get_search_engines,
+    get_engine_timeout,
+    is_api_auth_enabled,
+    get_api_key,
+)
 from .detector import detect_technologies, enrich_discovery_results
 from .dorks import build_query, generate_dorks_for_tech, get_dorks, list_all_techs, load_dorks
 from .models import Category, DiscoveryResult, AnalyticsSummary, ScheduledJob, AlertConfig
@@ -41,7 +52,32 @@ from .search import SearchClient
 from .store import DiscoveryStore
 from .scheduler import AlertScheduler
 
-router = APIRouter(tags=["api"], prefix="/api")
+router = APIRouter(
+    tags=["api"],
+    prefix="/api",
+    dependencies=[Depends("verify_api_key")],
+)
+
+api_key_header = APIKeyHeader(name="X-API-Key", auto_error=False)
+
+
+def verify_api_key(
+    x_api_key: Optional[str] = Depends(api_key_header),
+    api_key: Optional[str] = Query(None, alias="api_key"),
+) -> Optional[str]:
+    """Verify API key if auth is enabled (supports header and query param)."""
+    provided = x_api_key or api_key
+    if not is_api_auth_enabled():
+        return "auth-disabled"
+    if provided and provided == get_api_key():
+        return provided
+    raise HTTPException(
+        status_code=401,
+        detail=(
+            "Invalid or missing API key. "
+            "Provide a valid X-API-Key header or ?api_key= query parameter."
+        ),
+    )
 
 
 @router.get("/categories", response_model=List[Category])

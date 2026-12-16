@@ -703,6 +703,14 @@ End-to-end tests for the full bulk CLI pipeline (argument parsing, dry-run simul
 - [x] Write dedicated guide in docs/ for contributing new TECH_SIGNATURES with regex testing tips
 - [x] Add configurable per-engine timeouts and custom User-Agent strings via config/env vars
 - [x] Expand test_search.py with parametrized tests covering all webhook alert formatters (Slack/Discord/Teams)
+- [x] Add configurable API key auth middleware to FastAPI router with env toggle and docs update
+- [ ] Migrate config.py to Pydantic BaseSettings for validation, type hints and auto-generated CONFIG.md section
+- [ ] Implement /api/health endpoint returning DB size, scheduler status, cache hits and version
+- [ ] Add pytest-cov to CI workflow with 80% coverage gate and HTML report artifact
+- [ ] Create docs/api-examples.md with ready-to-run curl snippets for every router endpoint
+- [ ] Add proxy (HTTP/SOCKS) support to SearchClient via httpx transport and config var
+- [ ] Write parametrized unit tests for detector.detect_technologies covering 12 common HTML signatures
+- [ ] Add memoization with lru_cache to load_dorks/get_dorks helpers and update performance section in README
 
 > 🤖 This roadmap is worked through continuously — ideas and PRs welcome!
 <!-- roadmap:end -->

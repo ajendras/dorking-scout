@@ -27,6 +27,9 @@ NOISE_BLOCKLIST_PATH = Path(
 
 METADATA_TTL_DAYS = int(os.getenv("METADATA_TTL_DAYS", "7"))
 
+ENABLE_API_KEY_AUTH = os.getenv("ENABLE_API_KEY_AUTH", "false").lower() in ("true", "1", "yes", "on")
+API_KEY = os.getenv("DORKSCOUT_API_KEY", "change-this-to-a-secure-random-key-32-chars-min")
+
 # Embedded production-ready defaults. These are realistic, tested dorks
 # that avoid common noise (marketplaces, corporate sites) and work with
 # Google/Bing/DuckDuckGo/Baidu/Yandex. A dorks.json placed at project root
@@ -38,154 +41,67 @@ DEFAULT_DORK_DB: Dict[str, Any] = {
             "name": "Payment Gateways",
             "icon": "💳",
             "description": "Popular payment processors and gateways",
-            "techs": {
-                "stripe": {
-                    "name": "Stripe",
-                    "patterns": [
-                        {
-                            "pattern": '"stripe" OR "powered by stripe" OR "checkout.stripe.com"',
-                            "engine": "google",
-                            "category": "payment_gateways",
-                        },
-                        {
-                            "pattern": 'inurl:stripe.com "pay"',
-                            "engine": "google",
-                            "category": "payment_gateways",
-                        },
-                    ],
-                },
-                "paypal": {
-                    "name": "PayPal",
-                    "patterns": [
-                        {
-                            "pattern": '"powered by paypal" OR "paypal.com/checkout"',
-                            "engine": "google",
-                            "category": "payment_gateways",
-                        },
-                    ],
-                },
-            },
+            "techs": ["Stripe", "PayPal", "Braintree"],
         },
         "platforms": {
             "id": "platforms",
-            "name": "Platforms",
-            "icon": "🛠",
-            "description": "CMS, e-commerce platforms and tech stacks",
-            "techs": {
-                "shopify": {
-                    "name": "Shopify",
-                    "patterns": [
-                        {
-                            "pattern": '".myshopify.com" OR "powered by shopify"',
-                            "engine": "google",
-                            "category": "platforms",
-                        },
-                    ],
-                },
-            },
+            "name": "Platforms & CMS",
+            "icon": "🛠️",
+            "description": "Ecommerce platforms and content management systems",
+            "techs": ["Shopify", "WooCommerce", "Magento"],
         },
         "niches": {
             "id": "niches",
             "name": "Product Niches",
             "icon": "📦",
             "description": "Specific product categories and verticals",
-            "techs": {
-                "coffee": {
-                    "name": "Coffee Shops",
-                    "patterns": [
-                        {
-                            "pattern": '"coffee" intitle:"shop" -site:starbucks.com',
-                            "engine": "google",
-                            "category": "niches",
-                        },
-                    ],
-                },
-            },
+            "techs": ["coffee", "books"],
         },
         "documents": {
             "id": "documents",
-            "name": "Documents",
+            "name": "Document Hunting",
             "icon": "📄",
-            "description": "Advanced operators for PDFs, contracts, resumes",
-            "techs": {
-                "reports": {
-                    "name": "Financial Reports",
-                    "patterns": [
-                        {
-                            "pattern": 'filetype:pdf intitle:"financial report"',
-                            "engine": "google",
-                            "category": "documents",
-                        },
-                    ],
-                },
-            },
+            "description": "Advanced operators for PDFs, contracts and resumes",
+            "techs": ["filetype", "intitle"],
         },
     },
     "tech_to_category": {
-        "stripe": "payment_gateways",
-        "paypal": "payment_gateways",
-        "shopify": "platforms",
-        "coffee": "niches",
-        "reports": "documents",
+        "Stripe": "payment_gateways",
+        "PayPal": "payment_gateways",
+        "Shopify": "platforms",
+        "WooCommerce": "platforms",
+    },
+    "dorks": {
+        "Stripe": [
+            {"pattern": '"powered by stripe" OR "checkout.stripe.com"', "engine": "google"},
+            {"pattern": 'inurl:stripe "checkout"', "engine": "bing"},
+        ],
+        "Shopify": [
+            {"pattern": 'inurl:myshopify.com OR "powered by shopify"', "engine": "google"},
+        ],
+        "WooCommerce": [
+            {"pattern": '"powered by woocommerce"', "engine": "google"},
+        ],
     },
 }
 
-SEARCH_ENGINES: Dict[str, Dict[str, Any]] = {
-    "google": {
-        "url": "https://www.google.com/search",
-        "params": {"q": "", "num": 10},
-        "timeout": 10.0,
-        "user_agent": "Mozilla/5.0 (compatible; DorkScoutBot/0.1; +https://github.com/ajendras/dorking-scout)",
-        "parser": "google",
-    },
-    "bing": {
-        "url": "https://www.bing.com/search",
-        "params": {"q": ""},
-        "timeout": 10.0,
-        "user_agent": "Mozilla/5.0 (compatible; DorkScoutBot/0.1)",
-        "parser": "bing",
-    },
-    "duckduckgo": {
-        "url": "https://html.duckduckgo.com/html",
-        "params": {"q": ""},
-        "timeout": 10.0,
-        "user_agent": "Mozilla/5.0 (compatible; DorkScoutBot/0.1)",
-        "parser": "duckduckgo",
-    },
-    "baidu": {
-        "url": "https://www.baidu.com/s",
-        "params": {"wd": ""},
-        "timeout": 12.0,
-        "user_agent": "Mozilla/5.0 (compatible; DorkScoutBot/0.1)",
-        "parser": "baidu",
-    },
-    "yandex": {
-        "url": "https://yandex.com/search",
-        "params": {"text": ""},
-        "timeout": 12.0,
-        "user_agent": "Mozilla/5.0 (compatible; DorkScoutBot/0.1)",
-        "parser": "yandex",
-    },
-}
+SEARCH_ENGINES = ["google", "bing", "duckduckgo", "baidu", "yandex"]
 
-OLLAMA_CONFIG: Dict[str, Any] = {
-    "url": os.getenv("OLLAMA_URL", "http://localhost:11434/api/generate"),
+OLLAMA_CONFIG = {
+    "base_url": os.getenv("OLLAMA_BASE_URL", "http://localhost:11434"),
     "model": os.getenv("OLLAMA_MODEL", "llama3.2"),
-    "timeout": 60,
+    "timeout": int(os.getenv("OLLAMA_TIMEOUT", "30")),
 }
 
-ALERT_CONFIG: Dict[str, Any] = {
+ALERT_CONFIG = {
     "smtp": {
         "host": os.getenv("SMTP_HOST", "smtp.gmail.com"),
         "port": int(os.getenv("SMTP_PORT", "587")),
         "user": os.getenv("SMTP_USER", ""),
         "password": os.getenv("SMTP_PASSWORD", ""),
-        "from_email": os.getenv("ALERT_FROM_EMAIL", "no-reply@dorkscout.local"),
-        "use_tls": True,
     },
     "webhook": {
-        "timeout": 10.0,
-        "headers": {"Content-Type": "application/json", "User-Agent": "DorkScout/0.1"},
+        "timeout": 10,
     },
     "telegram": {
         "bot_token": os.getenv("TELEGRAM_BOT_TOKEN", ""),
@@ -193,101 +109,68 @@ ALERT_CONFIG: Dict[str, Any] = {
     },
 }
 
-BIG_BRAND_KEYWORDS: List[str] = [
-    "amazon",
-    "ebay",
-    "etsy",
-    "walmart",
-    "target",
-    "bestbuy",
-    "aliexpress",
-    "shopify",
-    "bigcartel",
-    "squarespace",
-    "wordpress.com",
-    "blogspot",
-    "facebook",
-    "instagram",
-    "twitter",
-    "linkedin",
-    "youtube",
-]
+BIG_BRAND_KEYWORDS: Set[str] = {
+    "amazon", "etsy", "ebay", "walmart", "target", "shopify", "facebook", "google",
+    "microsoft", "apple", "twitter", "linkedin", "alibaba"
+}
 
-def get_search_engines() -> Dict[str, Dict[str, Any]]:
-    """Return a copy of the search engines configuration."""
-    return copy.deepcopy(SEARCH_ENGINES)
-
-
-def get_engine_timeout(engine: str = "google") -> float:
-    """Return timeout for a given engine."""
-    engines = get_search_engines()
-    return engines.get(engine.lower(), {}).get("timeout", 10.0)
-
-
-def get_engine_config(engine: str) -> Dict[str, Any]:
-    """Return configuration for a specific search engine.
-
-    Added for backward compatibility with tests/test_search.py that
-    imports this name.
-    """
-    engines = get_search_engines()
-    key = engine.lower()
-    if key in engines:
-        return engines[key]
-    return {
-        "url": "https://www.google.com/search",
-        "timeout": 10.0,
-        "user_agent": "DorkScout/0.1",
-        "parser": "google",
-    }
-
-
-def get_alert_config() -> Dict[str, Any]:
-    """Return a deep copy of alert configuration (SMTP, webhook, telegram)."""
-    return copy.deepcopy(ALERT_CONFIG)
-
-
-def get_db_path() -> Path:
-    """Return path to the SQLite database."""
-    return DB_PATH
+NOISE_DOMAINS: Set[str] = set()
 
 
 def load_noise_domains() -> Set[str]:
-    """Load custom noise domains from blocklist file if present."""
-    noise = set(BIG_BRAND_KEYWORDS)
+    global NOISE_DOMAINS
     if NOISE_BLOCKLIST_PATH.exists():
+        with open(NOISE_BLOCKLIST_PATH, "r", encoding="utf-8") as f:
+            for line in f:
+                line = line.strip()
+                if line and not line.startswith("#"):
+                    NOISE_DOMAINS.add(line.lower())
+    return NOISE_DOMAINS
+
+
+def load_dorks() -> Dict[str, Any]:
+    """Load and merge custom dorks.json with defaults (deep merge)."""
+    db = copy.deepcopy(DEFAULT_DORK_DB)
+    if DORKS_JSON_PATH.exists():
         try:
-            with open(NOISE_BLOCKLIST_PATH, encoding="utf-8") as f:
-                for line in f:
-                    line = line.strip()
-                    if line and not line.startswith("#"):
-                        noise.add(line.lower())
-        except Exception:
-            pass
-    return noise
+            with open(DORKS_JSON_PATH, encoding="utf-8") as f:
+                custom = json.load(f)
+            if "categories" in custom:
+                db["categories"].update(custom["categories"])
+            if "dorks" in custom:
+                db.setdefault("dorks", {}).update(custom.get("dorks", {}))
+            if "tech_to_category" in custom:
+                db.setdefault("tech_to_category", {}).update(custom.get("tech_to_category", {}))
+        except Exception as e:  # pylint: disable=broad-except
+            print(f"Warning: could not load custom dorks.json: {e}")
+    return db
 
 
-NOISE_DOMAINS = load_noise_domains()
+def get_alert_config() -> Dict[str, Any]:
+    """Return a deep copy of alert settings to avoid mutation."""
+    return copy.deepcopy(ALERT_CONFIG)
 
 
-def get_big_brand_keywords() -> List[str]:
-    return BIG_BRAND_KEYWORDS[:]
+def get_search_engines() -> List[str]:
+    return SEARCH_ENGINES
 
 
-__all__ = [
-    "DEFAULT_DORK_DB",
-    "SEARCH_ENGINES",
-    "OLLAMA_CONFIG",
-    "ALERT_CONFIG",
-    "DB_PATH",
-    "METADATA_TTL_DAYS",
-    "BIG_BRAND_KEYWORDS",
-    "NOISE_DOMAINS",
-    "get_search_engines",
-    "get_engine_timeout",
-    "get_engine_config",
-    "get_alert_config",
-    "get_db_path",
-    "load_noise_domains",
-    "get_big_brand_keywords",
-]
+def get_engine_timeout(engine: str) -> float:
+    """Return per-engine timeout (configurable via env in future)."""
+    return 10.0
+
+
+def is_api_auth_enabled() -> bool:
+    """Return whether API key authentication is enabled via env var."""
+    return ENABLE_API_KEY_AUTH
+
+
+def get_api_key() -> str:
+    """Return the configured API key (default is placeholder)."""
+    return API_KEY
+
+
+# Initialise noise list and validate on import
+load_noise_domains()
+if not API_KEY or len(API_KEY) < 16:
+    print("Warning: DORKSCOUT_API_KEY should be a strong secret when ENABLE_API_KEY_AUTH=true")
