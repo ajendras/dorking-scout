@@ -1,125 +1,112 @@
 # Dork Scout Configuration
 
-Dork Scout is configured primarily through Python code in `src/dorkscout/config.py`, an optional `dorks.json` file for extending the curated dork database, and environment variables that override the most common settings. No external configuration file format (YAML/INI) is required, keeping the tool lightweight.
+Dork Scout is configured primarily through environment variables (or a `.env` file). The core configuration class was migrated to **Pydantic `BaseSettings`** providing:
 
-All settings are loaded at import time. The `get_*()` helper functions should be used by application code instead of importing constants directly.
+- Automatic validation and type coercion
+- Rich type hints and IDE support
+- Clear error messages on misconfiguration
+- Support for nested settings via double-underscore syntax (`DORKSCOUT_OLLAMA__URL`)
+- Auto-generated documentation (this section is kept in sync with the model)
 
-## Environment Variables
+## Auto-generated Configuration Reference
+Generated from `DorkScoutSettings` (Pydantic `BaseSettings`). All fields support validation, type coercion and environment variables.
 
-The following environment variables are read using `os.getenv()` (set them in your shell, Docker, or before running `dork-scout`):
+| Setting | Environment Variable | Type | Default | Description |
+|---------|----------------------|------|---------|-------------|
+| `dorks_json_path` | `DORKSCOUT_DORKS_JSON_PATH` | `Path` | `/app/dorks.json` | Path to optional dorks.json that is deep-merged with built-in defaults. New techs and patterns are added; duplicates are skipped. |
+| `db_path` | `DORKSCOUT_DB_PATH` | `Path` | `/app/dorkscout.db` | Path to SQLite database (history, domains, schedules, cache) |
+| `noise_blocklist_path` | `DORKSCOUT_NOISE_BLOCKLIST_PATH` | `Path` | `/app/noise_domains.txt` | Path to custom noise domain blocklist (one domain per line). Used for deduplication. |
+| `metadata_ttl_days` | `DORKSCOUT_METADATA_TTL_DAYS` | `int` | `7` | TTL (days) for cached domain age / SSL metadata |
+| `enable_api_key_auth` | `DORKSCOUT_ENABLE_API_KEY_AUTH` | `bool` | `False` | Enable API key protection on all /api/* endpoints |
+| `api_key` | `DORKSCOUT_API_KEY` | `str` | `change-this-to-a-secure-random-key-32-chars-min` | Secret key required when API auth is enabled |
+| `ollama` | `DORKSCOUT_OLLAMA` | `OllamaSettings` | `<factory>` | Configuration for local Ollama LLM helper |
+| `alert` | `DORKSCOUT_ALERT` | `AlertSettings` | `<factory>` | Configuration for email, webhook and Telegram alerts |
+| `big_brand_keywords` | `DORKSCOUT_BIG_BRAND_KEYWORDS` | `List` | `['amazon', 'etsy', ...]` | Keywords that penalize relevance score for large marketplaces/brands |
+| `search_engines` | `DORKSCOUT_SEARCH_ENGINES` | `List` | `['google', 'bing', 'duckduckgo', 'baidu', 'yandex']` | Ordered list of search engines to query |
 
-| Variable                  | Default Value                          | Description |
-|---------------------------|----------------------------------------|-------------|
-| `DORKS_JSON_PATH`         | `./dorks.json`                         | Path to optional JSON file that extends or overrides the embedded dork database (deep-merged). |
-| `DORKSCOUT_DB_PATH`       | `./dorkscout.db`                       | Path to the SQLite persistence file used by `DiscoveryStore`. |
-| `OLLAMA_URL`              | `http://localhost:11434/api/generate`  | Endpoint for the local Ollama instance (used by `generate_dorks_for_tech()` and the `/api/generate_dorks` endpoint). |
-| `OLLAMA_MODEL`            | `llama3.2`                             | Ollama model name. Must be pulled locally (`ollama pull <model>`). |
-| `OLLAMA_TEMPERATURE`      | `0.7`                                  | Sampling temperature for LLM dork generation. |
-| `OLLAMA_TIMEOUT`          | `45.0`                                 | Timeout (seconds) for Ollama HTTP requests. |
-| `SMTP_HOST`               | `smtp.example.com`                     | SMTP server for email alerts sent by `AlertScheduler`. |
-| `SMTP_PORT`               | `587`                                  | SMTP port (usually 587 for TLS). |
-| `SMTP_USER`               | (empty)                                | SMTP username (required for email alerts). |
-| `SMTP_PASSWORD`           | (empty)                                | SMTP password or app-specific token. |
-| `SMTP_FROM_EMAIL`         | `alerts@dorkscout.local`               | Sender address for email alerts. |
-| `SMTP_USE_TLS`            | `true`                                 | Enable TLS for SMTP (`true`/`1`/`yes`). |
-| `ALERT_COOLDOWN_MINUTES`  | `30`                                   | Minimum time between repeated alerts for the same job. |
+**Nested settings** (example): `DORKSCOUT_OLLAMA__URL`, `DORKSCOUT_ALERT__SMTP__HOST`, `DORKSCOUT_ALERT__TELEGRAM__BOT_TOKEN`.
 
-**Example usage**
+See `Settings` class in `src/dorkscout/config.py` for full model and validators.
 
-```bash
-export DORKSCOUT_DB_PATH=/data/dorkscout.db
-export OLLAMA_MODEL=llama3.1
-export SMTP_HOST=smtp.gmail.com
-export SMTP_USER=you@gmail.com
-export SMTP_PASSWORD=your-app-password
-export SMTP_FROM_EMAIL=alerts@yourdomain.com
-dork-scout serve --host 0.0.0.0 --port 8000
+## Docker / Volume Layout
+When using Docker (`docker compose up`) the following volumes are mounted:
+
+- `./data` → persisted SQLite (`dorkscout.db`)
+- `./config` → place `dorks.json` or `noise_domains.txt` here; they will be picked up automatically because the container sets `DORKS_JSON_PATH=/config/dorks.json` etc.
+
+Example `.env` placed in project root (or passed to container):
+
+```env
+DORKSCOUT_DB_PATH=/data/dorkscout.db
+DORKSCOUT_DORKS_JSON_PATH=/config/dorks.json
+DORKSCOUT_NOISE_BLOCKLIST_PATH=/config/noise_domains.txt
+DORKSCOUT_METADATA_TTL_DAYS=14
+DORKSCOUT_ENABLE_API_KEY_AUTH=true
+DORKSCOUT_API_KEY=super-secret-key-32-chars-minimum
+DORKSCOUT_OLLAMA__MODEL=llama3.2
+TELEGRAM_BOT_TOKEN=123456:ABC...   # used by scheduler (not prefixed)
+SMTP_HOST=smtp.example.com
+SMTP_USER=alerts@example.com
+SMTP_PASSWORD=your-smtp-password
 ```
 
-These variables are read once when `config.py` is imported. Changing them requires restarting the process.
+## Extending the Dork Database (`dorks.json`)
 
-## Extending the Dork Database with `dorks.json`
-
-Create a file named `dorks.json` in the project root (or set `DORKS_JSON_PATH` to another location). The loader performs a **deep merge** with the embedded `DEFAULT_DORK_DB`:
-
-- `categories` – new or overridden category metadata.
-- `dorks` – new technologies are added; additional patterns for existing technologies are appended. Duplicate `signature` values are automatically skipped.
-- `tech_to_category` – mappings are merged. Every technology used in `dorks` **must** have an entry here.
-
-### Minimal `dorks.json` Example
+Create a `dorks.json` (or place it in the mounted config directory) with the following structure. It is **deep-merged** with the built-in `DEFAULT_DORK_DB`.
 
 ```json
 {
   "categories": {
-    "custom_payments": {
-      "id": "custom_payments",
-      "name": "Custom Payments",
-      "icon": "🔑",
-      "color": "#4f46e5",
-      "description": "Niche or emerging payment processors."
+    "payment_gateways": {
+      "name": "Payment Gateways",
+      "description": "Custom payment processors",
+      "techs": {
+        "NewPay": {
+          "dorks": [
+            {"pattern": "\"newpay checkout\"", "engine": "google"},
+            {"pattern": "newpay.com/pay", "engine": "bing"}
+          ]
+        }
+      }
     }
   },
-  "dorks": {
-    "NewGateway": [
-      {
-        "signature": "\"powered by newgateway\" OR inurl:newgateway/checkout -site:newgateway.com",
-        "engine": "google"
-      },
-      {
-        "signature": "intitle:checkout \"newgateway\"",
-        "engine": "bing"
-      }
-    ],
-    "Stripe": [
-      {
-        "signature": "new custom stripe pattern for europe",
-        "engine": "yandex"
-      }
-    ]
-  },
   "tech_to_category": {
-    "NewGateway": "custom_payments"
+    "NewPay": "payment_gateways"
   }
 }
 ```
 
-After placement the database is validated automatically by `validate_dork_database()` (Pydantic models + custom rules for engines, mappings, and non-empty lists). Failures raise clear `ValueError` messages at import time.
+After adding a file, restart the server (or call `/api/dorks`). The new tech will appear in `dork-scout list`, the UI, and `get_dorks(tech="NewPay")`. All patterns are validated with `DorkPattern` and `Category` Pydantic models on load.
 
-**Validation rules enforced**
-- Every tech in `dorks` must map to a known category.
-- Every pattern must be a dict containing a non-empty `signature` and a valid `engine` (`google`, `bing`, `duckduckgo`, `baidu`, or `yandex`).
-- Categories must conform to the `Category` Pydantic model.
-- The `generate_dorks_for_tech()` helper (or the `/api/generate_dorks` endpoint) can be used to bootstrap realistic patterns for new technologies.
+## Alert Configuration
 
-Community contributions should follow this format, update the corresponding test cases in `tests/test_dorks.py`, and ensure the full test suite passes.
+The scheduler uses the `alert` section. Supported alert types:
 
-## Advanced / Code-Level Configuration (`config.py`)
+- **email** – uses SMTP settings above. Set `alert_type: "email"`, `target: "you@example.com"`.
+- **webhook** – POSTs JSON to the supplied URL. Slack/Discord/Teams formatters are built-in.
+- **telegram** – requires `TELEGRAM_BOT_TOKEN` environment variable and `alert_type: "telegram"`, `target: "chat-id"`.
 
-For settings that are not exposed via environment variables, edit `src/dorkscout/config.py` directly:
+Example scheduled job payload (POST to `/api/schedules`):
 
-- `SEARCH_ENGINES` – list of dicts defining base URLs, query parameters and rate limits for each search engine.
-- `BIG_BRAND_KEYWORDS` – set of keywords used by `calculate_relevance_score()` to penalize large marketplaces.
-- `BACKOFF_CONFIG` – controls exponential backoff + jitter used by `SearchClient`.
-- `DEFAULT_DORK_DB` – the embedded production dork catalog (hundreds of patterns across 60+ technologies).
-- `ALERT_CONFIG` – default SMTP and webhook payload settings (most fields can be overridden by the environment variables above).
+```json
+{
+  "name": "New Stripe shops",
+  "tech": "Stripe",
+  "term": "coffee",
+  "interval_hours": 6,
+  "alert": {
+    "alert_type": "telegram",
+    "target": "123456789"
+  }
+}
+```
 
-`TECH_SIGNATURES` (180+ regex patterns) lives in `detector.py` and can be extended there. The browser extension bundles a copy of the same signatures.
+## Advanced / Code-level Tweaks
 
-## Persistence
+- `BIG_BRAND_KEYWORDS` – edit the list in `config.py` (or override via env as JSON) to change relevance scoring penalties.
+- `SEARCH_ENGINES` / per-engine timeouts and User-Agents are fully configurable via the `engine_configs` dict.
+- The `Settings` instance is available as `from dorkscout.config import settings`. You can subclass it for custom deployments.
 
-The SQLite database location is controlled by `DORKSCOUT_DB_PATH`. The `DiscoveryStore` automatically creates and migrates the required tables (`domains`, `search_history`, `scheduled_jobs`). All searches, scheduled jobs, and discovered domains are persisted, enabling deduplication, analytics, and freshness detection for alerts.
+All changes are validated at import time. Invalid configuration raises clear `ValidationError` messages.
 
-## Best Practices
-
-- Use a volume mount for `dorkscout.db` and `dorks.json` when running in Docker.
-- Keep `dorks.json` under version control when adding new patterns so they can be reviewed.
-- After any change to `dorks.json` run `pytest tests/test_dorks.py -k validate` to confirm the database remains valid.
-- For production alert delivery, always configure the SMTP environment variables and test with a scheduled job.
-
-Full source references:
-- `src/dorkscout/config.py`
-- `src/dorkscout/dorks.py` (loading, merging, validation, LLM helper)
-- `src/dorkscout/models.py` (Pydantic schemas)
-- `tests/test_dorks.py` (validation and extension tests)
-
-See the [README.md](README.md) for usage examples and the [roadmap](README.md#roadmap) for upcoming configuration improvements (custom noise-domain blocklist, etc.).
+For more on contributing new signatures see [docs/contributing-tech-signatures.md](docs/contributing-tech-signatures.md).

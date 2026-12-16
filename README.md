@@ -704,7 +704,7 @@ End-to-end tests for the full bulk CLI pipeline (argument parsing, dry-run simul
 - [x] Add configurable per-engine timeouts and custom User-Agent strings via config/env vars
 - [x] Expand test_search.py with parametrized tests covering all webhook alert formatters (Slack/Discord/Teams)
 - [x] Add configurable API key auth middleware to FastAPI router with env toggle and docs update
-- [ ] Migrate config.py to Pydantic BaseSettings for validation, type hints and auto-generated CONFIG.md section
+- [x] Migrate config.py to Pydantic BaseSettings for validation, type hints and auto-generated CONFIG.md section
 - [ ] Implement /api/health endpoint returning DB size, scheduler status, cache hits and version
 - [ ] Add pytest-cov to CI workflow with 80% coverage gate and HTML report artifact
 - [ ] Create docs/api-examples.md with ready-to-run curl snippets for every router endpoint
