@@ -18,6 +18,8 @@ Endpoints:
   optional date_from, date_to and tech query params for live filtering.
 - GET/POST/DELETE /api/schedules — CRUD for AlertScheduler jobs (used by
   both the JSON API and the new HTMX UI at /schedules).
+- GET /api/health — returns database size, scheduler status, cache statistics
+  and package version (for monitoring and probes).
 
 All endpoints validate input, handle errors gracefully and respect rate limits.
 Search is intentionally limited in scope to keep responses under 4 seconds.
@@ -47,7 +49,7 @@ from .config import (
 )
 from .detector import detect_technologies, enrich_discovery_results
 from .dorks import build_query, generate_dorks_for_tech, get_dorks, list_all_techs, load_dorks
-from .models import Category, DiscoveryResult, AnalyticsSummary, ScheduledJob, AlertConfig
+from .models import Category, DiscoveryResult, AnalyticsSummary, ScheduledJob, AlertConfig, HealthResponse
 from .search import SearchClient
 from .store import DiscoveryStore
 from .scheduler import AlertScheduler
@@ -571,6 +573,49 @@ def delete_schedule(request: Request, job_id: str) -> Dict[str, Any]:
     store.delete_scheduled_job(job_id)
     scheduler.remove_job(job_id)
     return {"status": "deleted", "job_id": job_id}
+
+
+@router.get("/health", response_model=HealthResponse)
+def get_health(request: Request) -> Dict[str, Any]:
+    """Health check endpoint returning operational metrics.
+
+    Returns database file size, scheduler status (running/job count),
+    cache hit/miss statistics (with hit rate), current version and
+    timestamp. Useful for monitoring, liveness probes, Prometheus
+    scrapers or Kubernetes health checks.
+    """
+    store: Optional[DiscoveryStore] = getattr(request.app.state, "store", None)
+    scheduler: Optional[AlertScheduler] = getattr(request.app.state, "scheduler", None)
+    if not store:
+        raise HTTPException(status_code=500, detail="Store not initialized")
+
+    db_size_bytes = store.get_db_size()
+    cache_stats = store.get_cache_stats()
+    scheduler_status = (
+        scheduler.get_status() if scheduler else {"running": False, "job_count": 0}
+    )
+
+    total_ops = cache_stats["hits"] + cache_stats["misses"]
+    hit_rate = cache_stats["hits"] / total_ops if total_ops > 0 else 0.0
+
+    try:
+        from importlib.metadata import version
+        ver = version("dork-scout")
+    except Exception:
+        ver = "0.1.0"
+
+    return {
+        "status": "healthy",
+        "version": ver,
+        "db_size_bytes": db_size_bytes,
+        "db_size_formatted": f"{db_size_bytes / (1024 ** 2):.2f} MB",
+        "scheduler": scheduler_status,
+        "cache_hits": cache_stats["hits"],
+        "cache_misses": cache_stats["misses"],
+        "hit_rate": round(hit_rate, 3),
+        "current_cache_entries": cache_stats.get("current_entries", 0),
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+    }
 
 
 __all__ = ["router"]

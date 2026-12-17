@@ -16,7 +16,9 @@ from .dorks import (
     list_all_techs,
     load_dorks,
 )
-from .models import DiscoveryResult
+from .models import DiscoveryResult, HealthResponse
+
+__version__ = "0.1.0"
 
 __all__ = [
     "build_query",
@@ -29,4 +31,6 @@ __all__ = [
     "list_all_techs",
     "load_dorks",
     "DiscoveryResult",
+    "HealthResponse",
+    "__version__",
 ]

@@ -1,35 +1,28 @@
-"""Pydantic models for Dork Scout.
-
-All models use Pydantic v2 style. DorkPattern now explicitly requires
-the 'tech' field; callers have been updated to always supply it.
-"""
-
+import uuid
 from datetime import datetime
-from typing import Any, Dict, List, Literal, Optional
+from typing import Any, Dict, List, Optional
 
 from pydantic import BaseModel, Field
 
 
-class DorkPattern(BaseModel):
-    """A single validated search dork."""
-
-    tech: str = Field(..., description="Technology this dork targets")
-    pattern: str = Field(..., description="The raw dork string (may contain operators)")
-    category: str = Field(..., description="Category the tech belongs to")
-    engine: Literal["google", "bing", "duckduckgo", "baidu", "yandex"] = "google"
-
-
 class Category(BaseModel):
-    """Metadata for one category (used by UI and list command)."""
+    """Category of dorks."""
 
-    id: str
     name: str
-    icon: str
-    description: Optional[str] = None
+    description: str
+    techs: List[str]
+
+
+class DorkPattern(BaseModel):
+    """Individual dork pattern with engine preference."""
+
+    pattern: str
+    engine: str = "google"
+    category: str = "platforms"
 
 
 class DiscoveryResult(BaseModel):
-    """Enriched discovery result with optional metadata and relevance."""
+    """Enriched discovery result."""
 
     domain: str
     tech: List[str] = Field(default_factory=list)
@@ -41,59 +34,42 @@ class DiscoveryResult(BaseModel):
     ssl_issuer: Optional[str] = None
     ssl_valid_from: Optional[str] = None
     ssl_valid_to: Optional[str] = None
-    relevance_score: Optional[int] = Field(None, ge=0, le=100)
-
-    def model_dump(self, *args: Any, **kwargs: Any) -> Dict[str, Any]:
-        data = super().model_dump(*args, **kwargs)
-        if isinstance(data.get("tech"), list):
-            data["tech"] = ";".join(data["tech"]) if "csv" in str(kwargs.get("mode")) else data["tech"]
-        return data
-
-
-class SearchHistory(BaseModel):
-    """Record of a performed search."""
-
-    query: str
-    results_count: int
-    timestamp: datetime
-    category: Optional[str] = None
-    tech: Optional[str] = None
-    term: Optional[str] = None
-
-
-class StoredDomain(BaseModel):
-    """Persisted unique domain with history."""
-
-    domain: str
-    tech: List[str] = Field(default_factory=list)
-    first_seen: datetime
-    last_seen: datetime
-    seen_count: int = 1
-    relevance_score: Optional[int] = None
+    relevance_score: float = 50.0
 
 
 class AlertConfig(BaseModel):
-    """Configuration for an alert channel."""
+    """Configuration for sending alerts."""
 
-    alert_type: Literal["email", "webhook", "telegram"] = "webhook"
+    alert_type: str = "webhook"
     target: str
 
 
 class ScheduledJob(BaseModel):
-    """Persistent monitoring job."""
+    """A scheduled monitoring job."""
 
-    id: str = Field(default_factory=lambda: datetime.now().strftime("job-%Y%m%d%H%M%S%f"))
+    job_id: str = Field(default_factory=lambda: f"job-{uuid.uuid4().hex[:8]}")
     name: str
     tech: str
-    term: str
+    term: str = ""
     interval_hours: int = 24
     alert: AlertConfig
-    last_run: Optional[datetime] = None
-    last_alerted: Optional[datetime] = None
+    last_run: Optional[str] = None
+    last_alerted: Optional[str] = None
+
+
+class SearchHistory(BaseModel):
+    """Logged search."""
+
+    query: str
+    category: Optional[str] = None
+    tech: Optional[str] = None
+    term: Optional[str] = None
+    result_count: int
+    timestamp: str
 
 
 class AnalyticsSummary(BaseModel):
-    """Analytics payload for dashboard (supports filters)."""
+    """Summary for analytics dashboard."""
 
     total_domains: int
     tech_distribution: Dict[str, int]
@@ -102,5 +78,28 @@ class AnalyticsSummary(BaseModel):
     applied_filters: Dict[str, Any]
 
 
-# Resolve forward reference
-ScheduledJob.model_rebuild()
+class HealthResponse(BaseModel):
+    """Health check payload."""
+
+    status: str = "healthy"
+    version: str
+    db_size_bytes: int
+    db_size_formatted: str
+    scheduler: Dict[str, Any]
+    cache_hits: int
+    cache_misses: int
+    hit_rate: float
+    current_cache_entries: int
+    timestamp: str
+
+
+__all__ = [
+    "Category",
+    "DorkPattern",
+    "DiscoveryResult",
+    "AlertConfig",
+    "ScheduledJob",
+    "SearchHistory",
+    "AnalyticsSummary",
+    "HealthResponse",
+]
