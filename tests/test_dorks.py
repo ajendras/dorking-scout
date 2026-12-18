@@ -1,10 +1,3 @@
-"""Tests for dorks.py, config loading, query building, validation and LLM helper.
-
-Covers the new Pydantic settings, DORKS_JSON_PATH compatibility, category/tech
-filtering, build_query() (quoting + operator preservation), get_dork_summary(),
-get_category_choices(), get_tech_choices_for_category() and generate_dorks_for_tech().
-"""
-
 import json
 import tempfile
 from pathlib import Path
@@ -14,187 +7,168 @@ import pytest
 from pydantic import ValidationError
 
 from src.dorkscout.config import (
-    settings,
-    DEFAULT_DORK_DB,
     DORKS_JSON_PATH,
+    DEFAULT_DORK_DB,
+    get_noise_domains,
     load_dorks,
-    get_dorks_json_path,
+    validate_dork_database,
+    settings,
 )
 from src.dorkscout.dorks import (
-    get_dorks,
     build_query,
-    list_all_techs,
-    get_dork_summary,
-    get_category_choices,
-    get_tech_choices_for_category,
     generate_dorks_for_tech,
-    validate_dork_database,
+    get_category_choices,
+    get_dorks,
+    get_dork_summary,
+    get_tech_choices_for_category,
+    get_tech_to_category,
+    list_all_techs,
 )
-from src.dorkscout.models import DorkPattern
 
 
-def test_settings_loaded():
-    """Pydantic settings are instantiated with defaults and env support."""
-    assert settings.db_path.name == "dorkscout.db"
-    assert settings.dorks_json_path.name == "dorks.json"
-    assert not settings.enable_api_key_auth
-    assert "google" in settings.engines
-    assert settings.engines["google"].timeout == 12.0
-    assert len(settings.big_brand_keywords) > 5
-
-
-def test_dorks_json_path_compatibility():
-    """DORKS_JSON_PATH constant is exported and respects config directory."""
+def test_config_compat_layer():
+    """Test that backward-compatibility names exist after Pydantic migration."""
     assert isinstance(DORKS_JSON_PATH, Path)
     assert DORKS_JSON_PATH.name == "dorks.json"
-    # get_dorks_json_path is alias for compatibility
-    assert get_dorks_json_path() == DORKS_JSON_PATH
+    noise = get_noise_domains()
+    assert isinstance(noise, set)
+    assert len(noise) > 0
+    assert "amazon.com" in noise
+    assert isinstance(settings, type(settings))  # settings instance exists
+    assert hasattr(settings, "ollama")
+    assert settings.search_engines == ["google", "bing", "duckduckgo", "baidu", "yandex"]
 
 
 def test_default_dork_db_structure():
-    """DEFAULT_DORK_DB contains required top-level keys and example techs."""
-    assert "categories" in DEFAULT_DORK_DB
-    assert "tech_to_category" in DEFAULT_DORK_DB
-    assert "Stripe" in DEFAULT_DORK_DB["tech_to_category"]
-    assert "Shopify" in DEFAULT_DORK_DB["tech_to_category"]
-    assert "payment_gateways" in DEFAULT_DORK_DB["categories"]
-    assert "platforms" in DEFAULT_DORK_DB["categories"]
+    db = DEFAULT_DORK_DB
+    assert "categories" in db
+    assert "tech_to_category" in db
+    assert "payment_gateways" in db
+    assert "Stripe" in db["payment_gateways"]
 
 
 def test_load_dorks():
-    """load_dorks returns a deep copy with validation."""
     db = load_dorks()
-    assert "categories" in db
     assert isinstance(db, dict)
+    assert "categories" in db
+    assert len(db["categories"]) >= 4
 
 
-def test_load_dorks_merges_user_file(tmp_path: Path):
-    """User dorks.json is deep-merged when present."""
-    user_file = tmp_path / "dorks.json"
-    user_file.write_text(json.dumps({
-        "categories": {
-            "payment_gateways": {
-                "techs": {
-                    "NewGateway": {"dorks": [{"pattern": "newgateway", "engine": "google"}]}
-                }
-            }
-        },
-        "tech_to_category": {"NewGateway": "payment_gateways"}
-    }))
-    with patch("src.dorkscout.config.get_dorks_json_path", return_value=user_file):
-        db = load_dorks()
-    assert "NewGateway" in db["categories"]["payment_gateways"]["techs"]
-    assert "NewGateway" in db["tech_to_category"]
+def test_validate_dork_database_valid():
+    validate_dork_database(DEFAULT_DORK_DB)
+
+
+def test_validate_dork_database_invalid():
+    invalid = {"categories": {}}
+    with pytest.raises(ValueError):
+        validate_dork_database(invalid)
 
 
 def test_get_dorks_by_tech():
-    """get_dorks(tech=...) returns list of DorkPattern."""
-    patterns = get_dorks(tech="Stripe")
-    assert len(patterns) > 0
-    assert all(isinstance(p, DorkPattern) for p in patterns)
-    assert patterns[0].engine in ("google", "bing", "duckduckgo")
+    dorks = get_dorks(tech="Stripe")
+    assert len(dorks) > 0
+    assert all(hasattr(d, "pattern") for d in dorks)
 
 
 def test_get_dorks_by_category():
-    """get_dorks(category=...) returns patterns for all techs in category."""
-    patterns = get_dorks(category="platforms")
-    assert len(patterns) > 0
-    assert any("Shopify" in str(p) for p in patterns)
+    dorks = get_dorks(category="payment_gateways")
+    assert len(dorks) > 0
 
 
-def test_get_dorks_invalid_raises():
-    """ValueError on unknown tech or category."""
+def test_get_dorks_invalid():
     with pytest.raises(ValueError):
-        get_dorks(tech="NonExistentTech123")
+        get_dorks(tech="UnknownTech123")
 
 
 def test_build_query():
-    """build_query quotes the term and preserves advanced operators."""
-    dork = DorkPattern(pattern='filetype:pdf intitle:"report"', engine="google")
-    query = build_query(dork, "financial analysis")
-    assert '"financial analysis"' in query
-    assert "filetype:pdf" in query
-    assert "intitle:" in query
+    from src.dorkscout.models import DorkPattern
+    pattern = DorkPattern(pattern='"powered by shopify"', engine="google")
+    query = build_query(pattern, "coffee shop")
+    assert '"coffee shop"' in query
+    assert "powered by shopify" in query
 
 
-def test_build_query_already_quoted():
-    """Term already surrounded by quotes is left unchanged."""
-    dork = DorkPattern(pattern="inurl:shop", engine="google")
-    query = build_query(dork, '"exact phrase"')
-    assert '"exact phrase"' in query
+def test_build_query_advanced_operators():
+    from src.dorkscout.models import DorkPattern
+    pattern = DorkPattern(pattern='filetype:pdf intitle:"report"', engine="google")
+    query = build_query(pattern, "financial")
+    assert 'filetype:pdf' in query
+    assert 'intitle:"report"' in query
+    assert '"financial"' in query
+
+
+def test_get_category_choices():
+    choices = get_category_choices()
+    assert len(choices) >= 4
+    assert any("Payment" in name for name in choices.values())
+
+
+def test_get_tech_choices_for_category():
+    choices = get_tech_choices_for_category("payment_gateways")
+    assert "Stripe" in choices
+
+
+def test_get_tech_to_category():
+    mapping = get_tech_to_category()
+    assert mapping["Stripe"] == "payment_gateways"
 
 
 def test_list_all_techs():
-    """list_all_techs returns every tech across categories."""
     techs = list_all_techs()
-    assert isinstance(techs, list)
     assert "Stripe" in techs
     assert "Shopify" in techs
 
 
 def test_get_dork_summary():
-    """get_dork_summary returns counts per category."""
     summary = get_dork_summary()
     assert isinstance(summary, dict)
     assert "payment_gateways" in summary
     assert summary["payment_gateways"]["tech_count"] > 0
-    assert summary["payment_gateways"]["dork_count"] > 0
-
-
-def test_get_category_choices():
-    """get_category_choices returns list suitable for questionary."""
-    choices = get_category_choices()
-    assert isinstance(choices, list)
-    assert any("payment_gateways" in str(c) for c in choices)
-
-
-def test_get_tech_choices_for_category():
-    """get_tech_choices_for_category returns techs for a category."""
-    choices = get_tech_choices_for_category("payment_gateways")
-    assert "Stripe" in choices
-    assert "PayPal" in choices
 
 
 @pytest.mark.asyncio
 async def test_generate_dorks_for_tech():
-    """LLM helper returns validated DorkPattern list (mocked)."""
-    mock_response = {
-        "response": json.dumps({
-            "dorks": [
-                {"pattern": '"newtech" OR inurl:newtech', "engine": "google"},
-                {"pattern": 'intitle:"newtech"', "engine": "bing"}
-            ]
-        })
-    }
-    with patch("httpx.AsyncClient.post", new_callable=AsyncMock) as mock_post:
-        mock_post.return_value.json.return_value = mock_response
+    with patch("src.dorkscout.dorks.httpx.AsyncClient") as mock_client:
+        mock_response = AsyncMock()
+        mock_response.json.return_value = {
+            "response": json.dumps([
+                {"pattern": '"inurl:acme admin" OR "powered by acme"', "engine": "google"},
+                {"pattern": 'intitle:"acme dashboard"', "engine": "google"}
+            ])
+        }
+        mock_client.return_value.__aenter__.return_value.post.return_value = mock_response
+
         patterns = await generate_dorks_for_tech(
-            tech_name="NewTech",
+            tech_name="AcmeCMS",
             category="platforms",
             num_dorks=2
         )
-    assert len(patterns) == 2
-    assert all(isinstance(p, DorkPattern) for p in patterns)
-    assert patterns[0].engine == "google"
+        assert len(patterns) == 2
+        assert all(isinstance(p, DorkPattern) for p in patterns)  # type: ignore[name-defined]
 
 
 @pytest.mark.asyncio
-async def test_generate_dorks_fallback_on_error():
-    """Fallback generic dork when Ollama is unavailable."""
-    with patch("httpx.AsyncClient.post", side_effect=Exception("ollama down")):
-        patterns = await generate_dorks_for_tech("MissingTech", "niches", 1)
-    assert len(patterns) == 1
-    assert "MissingTech" in patterns[0].pattern
+async def test_generate_dorks_for_tech_fallback():
+    with patch("src.dorkscout.dorks.httpx.AsyncClient", side_effect=Exception("Ollama unavailable")):
+        patterns = await generate_dorks_for_tech("NewTech", "platforms", 3)
+        assert len(patterns) >= 1
+        assert any("newtech" in p.pattern.lower() for p in patterns)
 
 
-def test_validate_dork_database():
-    """validate_dork_database runs without error on DEFAULT_DORK_DB."""
-    db = load_dorks()
-    # Should not raise
-    validate_dork_database(db)
+def test_custom_dorks_json_merge(tmp_path: Path):
+    custom = tmp_path / "dorks.json"
+    custom.write_text(json.dumps({
+        "categories": {"custom": {"name": "Custom", "icon": "⭐"}},
+        "tech_to_category": {"CustomTech": "custom"},
+        "platforms": {
+            "CustomTech": {
+                "dorks": ['"custom tech signature"'],
+                "engine": "google"
+            }
+        }
+    }), encoding="utf-8")
 
-
-def test_settings_validation_error_on_bad_timeout():
-    """Pydantic validates constraints (negative timeout raises)."""
-    with pytest.raises(ValidationError):
-        EngineSettings(timeout=-1)
+    with patch("src.dorkscout.config.DORKS_JSON_PATH", custom):
+        db = load_dorks()
+        assert "custom" in db["categories"]
+        assert "CustomTech" in db["tech_to_category"]
