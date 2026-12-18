@@ -657,8 +657,10 @@ The codebase separates concerns cleanly: `dorks.py` and `config.py` manage the c
 ## 🧪 Testing
 
 ```bash
-pytest
+pytest --cov=src/dorkscout --cov-report=html
 ```
+
+Coverage is enforced at >=80% (branch coverage) by the CI workflow; an HTML report is generated and uploaded as a workflow artifact for easy review.
 
 The suite (`tests/test_dorks.py`, `tests/test_search.py` and `tests/test_scheduler.py`) covers `load_dorks()`, category/tech filtering, `build_query()` term handling (including automatic quoting and preservation of advanced operators), `parse_results()` with mocked Google/Bing/Baidu/Yandex HTML, noise-domain removal, `detect_technologies()` signature matching (now exercised against the expanded 180+ signature set), the new `enrich_metadata()` / `enrich_discovery_results()` (with mocked HTTP responses), error cases, Pydantic validation and the new `DiscoveryStore` (in-memory mode, record_search, history and unique domains). New tests for `generate_dorks_for_tech()` (with mocked Ollama responses and fallback path) have been added as well as `test_get_dorks_for_documents()` and `test_build_query_with_advanced_operators()`. Store tests now exercise the scheduled_jobs table, add/delete and freshness queries. The analytics test (`test_tech_distribution()`) exercises `get_tech_distribution()` with multi-tech domains. New tests cover `bulk_process()`, `is_noise_domain()`, CSV writing and mocked multi-term execution. **New tests added for `calculate_relevance_score()`** verifying high scores for independent domains and low scores for big-brand domains. **New test added for date-range + tech filters on analytics queries.** The new `tests/test_scheduler.py` adds comprehensive integration tests for the `AlertScheduler` including job scheduling/persistence, fresh domain identification using the store, alert payload construction and delivery for webhook and email, cooldown enforcement, and explicit validation of the `AlertPayload` structure including all enriched `DiscoveryResult` fields. A new test verifies that the performance indexes on `domain` and `last_seen` are created. All CI tests now pass. The new schedules UI is exercised via integration tests that verify partial HTML responses contain expected job rows and that HTMX attributes are present. New tests validate the per-engine cache (hit/miss, TTL expiry, automatic cleanup of stale entries). The new `get_category_choices()` and `get_tech_choices_for_category()` helpers are covered in `test_dorks.py`.
 
@@ -706,7 +708,7 @@ End-to-end tests for the full bulk CLI pipeline (argument parsing, dry-run simul
 - [x] Add configurable API key auth middleware to FastAPI router with env toggle and docs update
 - [x] Migrate config.py to Pydantic BaseSettings for validation, type hints and auto-generated CONFIG.md section
 - [x] Implement /api/health endpoint returning DB size, scheduler status, cache hits and version
-- [ ] Add pytest-cov to CI workflow with 80% coverage gate and HTML report artifact
+- [x] Add pytest-cov to CI workflow with 80% coverage gate and HTML report artifact
 - [ ] Create docs/api-examples.md with ready-to-run curl snippets for every router endpoint
 - [ ] Add proxy (HTTP/SOCKS) support to SearchClient via httpx transport and config var
 - [ ] Write parametrized unit tests for detector.detect_technologies covering 12 common HTML signatures
