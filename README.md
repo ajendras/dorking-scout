@@ -515,6 +515,8 @@ curl "http://127.0.0.1:8000/api/history?limit=10"
 
 Returns recent searches, result counts and total unique domains persisted in the SQLite store. The `DiscoveryStore` is automatically initialised on app startup and persists across runs.
 
+For comprehensive, ready-to-run `curl` examples of **every** router endpoint (including `/api/analytics`, `/api/schedules` CRUD, `/api/health`, `/api/export`, `/api/domains`, `/api/techs`, `/api/dorks` and more) see [docs/api-examples.md](docs/api-examples.md).
+
 ### Browser Extension
 
 A companion cross-browser extension (Chrome, Edge, Firefox) lives in the `extension/` directory. It performs lightweight technology detection on the current page using the same regex signatures as the Python backend (inspired by Wappalyzer). Detected technologies that match the curated dork database are presented in a clean popup UI with **dark mode support** (auto-detects system preference with manual toggle) and **copy buttons** for each dork pattern. One-click "Search" buttons open Google with the exact high-signal dork. The manifest includes `browser_specific_settings` for Firefox and the popup uses cross-browser CSS variables, system fonts and organic styling that renders consistently on all three browsers.
@@ -623,6 +625,7 @@ The codebase separates concerns cleanly: `dorks.py` and `config.py` manage the c
 ├── data/                          # (created by docker compose) persisted SQLite DB
 ├── config/                        # (created by user) custom dorks.json / noise_domains.txt
 ├── docs/
+│   ├── api-examples.md            # Ready-to-run curl snippets for every /api endpoint
 │   ├── contributing-tech-signatures.md  # Guide for adding new TECH_SIGNATURES + regex testing tips
 │   ├── demo.svg
 │   └── index.html
@@ -709,7 +712,7 @@ End-to-end tests for the full bulk CLI pipeline (argument parsing, dry-run simul
 - [x] Migrate config.py to Pydantic BaseSettings for validation, type hints and auto-generated CONFIG.md section
 - [x] Implement /api/health endpoint returning DB size, scheduler status, cache hits and version
 - [x] Add pytest-cov to CI workflow with 80% coverage gate and HTML report artifact
-- [ ] Create docs/api-examples.md with ready-to-run curl snippets for every router endpoint
+- [x] Create docs/api-examples.md with ready-to-run curl snippets for every router endpoint
 - [ ] Add proxy (HTTP/SOCKS) support to SearchClient via httpx transport and config var
 - [ ] Write parametrized unit tests for detector.detect_technologies covering 12 common HTML signatures
 - [ ] Add memoization with lru_cache to load_dorks/get_dorks helpers and update performance section in README
