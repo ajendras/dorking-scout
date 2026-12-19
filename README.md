@@ -713,7 +713,7 @@ End-to-end tests for the full bulk CLI pipeline (argument parsing, dry-run simul
 - [x] Implement /api/health endpoint returning DB size, scheduler status, cache hits and version
 - [x] Add pytest-cov to CI workflow with 80% coverage gate and HTML report artifact
 - [x] Create docs/api-examples.md with ready-to-run curl snippets for every router endpoint
-- [ ] Add proxy (HTTP/SOCKS) support to SearchClient via httpx transport and config var
+- [x] Add proxy (HTTP/SOCKS) support to SearchClient via httpx transport and config var
 - [ ] Write parametrized unit tests for detector.detect_technologies covering 12 common HTML signatures
 - [ ] Add memoization with lru_cache to load_dorks/get_dorks helpers and update performance section in README
 
