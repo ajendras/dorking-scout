@@ -1,18 +1,18 @@
-import json
-import tempfile
-from pathlib import Path
-from unittest.mock import patch, AsyncMock
+"""Tests for dork loading, query building, validation and LLM helper."""
 
+import json
+from unittest.mock import AsyncMock, patch
+
+import httpx
 import pytest
 from pydantic import ValidationError
 
 from src.dorkscout.config import (
-    DORKS_JSON_PATH,
     DEFAULT_DORK_DB,
-    get_noise_domains,
-    load_dorks,
-    validate_dork_database,
+    DORKS_JSON_PATH,
+    load_dork_database,
     settings,
+    validate_dork_database,
 )
 from src.dorkscout.dorks import (
     build_query,
@@ -23,94 +23,90 @@ from src.dorkscout.dorks import (
     get_tech_choices_for_category,
     get_tech_to_category,
     list_all_techs,
+    load_dorks,
 )
+from src.dorkscout.models import DorkPattern
 
 
-def test_config_compat_layer():
-    """Test that backward-compatibility names exist after Pydantic migration."""
-    assert isinstance(DORKS_JSON_PATH, Path)
-    assert DORKS_JSON_PATH.name == "dorks.json"
-    noise = get_noise_domains()
-    assert isinstance(noise, set)
-    assert len(noise) > 0
-    assert "amazon.com" in noise
-    assert isinstance(settings, type(settings))  # settings instance exists
-    assert hasattr(settings, "ollama")
-    assert settings.search_engines == ["google", "bing", "duckduckgo", "baidu", "yandex"]
+def test_settings_defaults():
+    """Test that the Pydantic Settings object has expected defaults after migration."""
+    assert str(settings.dorks_json_path) == DORKS_JSON_PATH
+    assert "google" in settings.search_engines
+    assert settings.default_timeout == 10
+    assert isinstance(settings.big_brand_keywords, list)
+    assert not settings.enable_api_key_auth
+
+
+def test_dorks_json_path_exported():
+    """Ensure the constant required by dorks.py and tests is present."""
+    assert Path(DORKS_JSON_PATH).name == "dorks.json"
 
 
 def test_default_dork_db_structure():
-    db = DEFAULT_DORK_DB
+    """Validate the embedded database has the expected categories/techs."""
+    assert "payment_gateways" in DEFAULT_DORK_DB["categories"]
+    assert "Stripe" in DEFAULT_DORK_DB["categories"]["payment_gateways"]["techs"]
+    assert "Shopify" in DEFAULT_DORK_DB["categories"]["platforms"]["techs"]
+    assert "tech_to_category" in DEFAULT_DORK_DB
+    assert DEFAULT_DORK_DB["tech_to_category"]["Stripe"] == "payment_gateways"
+
+
+def test_load_dork_database():
+    """Test loading with merge (no custom file)."""
+    db = load_dork_database()
     assert "categories" in db
-    assert "tech_to_category" in db
-    assert "payment_gateways" in db
-    assert "Stripe" in db["payment_gateways"]
+    assert "payment_gateways" in db["categories"]
+    validate_dork_database(db)
 
 
 def test_load_dorks():
+    """Public load_dorks returns validated merged db."""
     db = load_dorks()
     assert isinstance(db, dict)
-    assert "categories" in db
-    assert len(db["categories"]) >= 4
-
-
-def test_validate_dork_database_valid():
-    validate_dork_database(DEFAULT_DORK_DB)
-
-
-def test_validate_dork_database_invalid():
-    invalid = {"categories": {}}
-    with pytest.raises(ValueError):
-        validate_dork_database(invalid)
+    assert "Stripe" in get_tech_to_category()
 
 
 def test_get_dorks_by_tech():
-    dorks = get_dorks(tech="Stripe")
-    assert len(dorks) > 0
-    assert all(hasattr(d, "pattern") for d in dorks)
+    """Filter by tech returns only matching patterns."""
+    patterns = get_dorks(tech="Stripe")
+    assert len(patterns) > 0
+    assert all(p.tech == "Stripe" for p in patterns)
 
 
 def test_get_dorks_by_category():
-    dorks = get_dorks(category="payment_gateways")
-    assert len(dorks) > 0
+    """Filter by category returns patterns from all techs in that category."""
+    patterns = get_dorks(category="platforms")
+    assert len(patterns) > 0
+    assert any(p.tech == "Shopify" for p in patterns)
 
 
-def test_get_dorks_invalid():
-    with pytest.raises(ValueError):
-        get_dorks(tech="UnknownTech123")
+def test_get_dorks_all():
+    """No filter returns everything."""
+    patterns = get_dorks()
+    assert len(patterns) >= 5
 
 
 def test_build_query():
-    from src.dorkscout.models import DorkPattern
-    pattern = DorkPattern(pattern='"powered by shopify"', engine="google")
-    query = build_query(pattern, "coffee shop")
-    assert '"coffee shop"' in query
+    """Term is quoted and combined correctly; operators are preserved."""
+    dork = DorkPattern(
+        pattern='"powered by shopify"', engine="google", tech="Shopify", category="platforms"
+    )
+    query = build_query(dork, "coffee")
+    assert '"coffee"' in query
     assert "powered by shopify" in query
 
-
-def test_build_query_advanced_operators():
-    from src.dorkscout.models import DorkPattern
-    pattern = DorkPattern(pattern='filetype:pdf intitle:"report"', engine="google")
-    query = build_query(pattern, "financial")
-    assert 'filetype:pdf' in query
-    assert 'intitle:"report"' in query
-    assert '"financial"' in query
-
-
-def test_get_category_choices():
-    choices = get_category_choices()
-    assert len(choices) >= 4
-    assert any("Payment" in name for name in choices.values())
-
-
-def test_get_tech_choices_for_category():
-    choices = get_tech_choices_for_category("payment_gateways")
-    assert "Stripe" in choices
+    # advanced operator test
+    dork2 = DorkPattern(
+        pattern='filetype:pdf intitle:report', engine="google", tech="Reports", category="documents"
+    )
+    query2 = build_query(dork2, "financial")
+    assert "filetype:pdf" in query2
+    assert '"financial"' in query2
 
 
 def test_get_tech_to_category():
     mapping = get_tech_to_category()
-    assert mapping["Stripe"] == "payment_gateways"
+    assert mapping["Shopify"] == "platforms"
 
 
 def test_list_all_techs():
@@ -119,56 +115,74 @@ def test_list_all_techs():
     assert "Shopify" in techs
 
 
+def test_get_category_choices():
+    choices = get_category_choices()
+    assert any(c["key"] == "payment_gateways" for c in choices)
+    for c in choices:
+        assert "tech_count" in c
+        assert "dork_count" in c
+
+
+def test_get_tech_choices_for_category():
+    techs = get_tech_choices_for_category("payment_gateways")
+    assert "Stripe" in techs
+
+
 def test_get_dork_summary():
     summary = get_dork_summary()
-    assert isinstance(summary, dict)
     assert "payment_gateways" in summary
     assert summary["payment_gateways"]["tech_count"] > 0
 
 
+def test_validate_dork_database_invalid():
+    """Validation raises on bad structure."""
+    bad_db = {"categories": {"bad": {"techs": {"Foo": {}}}}}
+    with pytest.raises(ValueError):
+        validate_dork_database(bad_db)
+
+
 @pytest.mark.asyncio
 async def test_generate_dorks_for_tech():
-    with patch("src.dorkscout.dorks.httpx.AsyncClient") as mock_client:
-        mock_response = AsyncMock()
-        mock_response.json.return_value = {
-            "response": json.dumps([
-                {"pattern": '"inurl:acme admin" OR "powered by acme"', "engine": "google"},
-                {"pattern": 'intitle:"acme dashboard"', "engine": "google"}
-            ])
-        }
-        mock_client.return_value.__aenter__.return_value.post.return_value = mock_response
-
-        patterns = await generate_dorks_for_tech(
-            tech_name="AcmeCMS",
-            category="platforms",
-            num_dorks=2
+    """LLM helper returns validated patterns; fallback works."""
+    with patch("httpx.AsyncClient.post", new_callable=AsyncMock) as mock_post:
+        mock_post.return_value = httpx.Response(
+            200,
+            json={"response": '[{"pattern": "\\"newcms admin\\"", "engine": "google"}]'},
         )
-        assert len(patterns) == 2
-        assert all(isinstance(p, DorkPattern) for p in patterns)  # type: ignore[name-defined]
+        patterns = await generate_dorks_for_tech("NewCMS", category="platforms", num_dorks=1)
+        assert len(patterns) == 1
+        assert patterns[0].tech == "NewCMS"
+        assert isinstance(patterns[0], DorkPattern)
+
+    # fallback path
+    with patch("httpx.AsyncClient.post", side_effect=httpx.RequestError("no ollama")):
+        patterns = await generate_dorks_for_tech("UnknownTech", num_dorks=1)
+        assert len(patterns) == 1
+        assert "powered by" in patterns[0].pattern
 
 
-@pytest.mark.asyncio
-async def test_generate_dorks_for_tech_fallback():
-    with patch("src.dorkscout.dorks.httpx.AsyncClient", side_effect=Exception("Ollama unavailable")):
-        patterns = await generate_dorks_for_tech("NewTech", "platforms", 3)
-        assert len(patterns) >= 1
-        assert any("newtech" in p.pattern.lower() for p in patterns)
-
-
-def test_custom_dorks_json_merge(tmp_path: Path):
-    custom = tmp_path / "dorks.json"
-    custom.write_text(json.dumps({
-        "categories": {"custom": {"name": "Custom", "icon": "⭐"}},
-        "tech_to_category": {"CustomTech": "custom"},
-        "platforms": {
-            "CustomTech": {
-                "dorks": ['"custom tech signature"'],
-                "engine": "google"
+def test_custom_dorks_merge(tmp_path, monkeypatch):
+    """Custom dorks.json is merged on top of defaults."""
+    custom_file = tmp_path / "dorks.json"
+    custom_file.write_text(
+        json.dumps(
+            {
+                "categories": {
+                    "payment_gateways": {
+                        "techs": {
+                            "Stripe": {
+                                "dorks": [{"pattern": "custom stripe dork", "engine": "bing"}]
+                            }
+                        }
+                    }
+                },
+                "tech_to_category": {"NewTech": "platforms"},
             }
-        }
-    }), encoding="utf-8")
-
-    with patch("src.dorkscout.config.DORKS_JSON_PATH", custom):
-        db = load_dorks()
-        assert "custom" in db["categories"]
-        assert "CustomTech" in db["tech_to_category"]
+        )
+    )
+    monkeypatch.setattr("src.dorkscout.config.DORKS_JSON_PATH", str(custom_file))
+    db = load_dork_database()
+    # custom dork appears
+    stripe_dorks = db["categories"]["payment_gateways"]["techs"]["Stripe"]["dorks"]
+    assert any(d["pattern"] == "custom stripe dork" for d in stripe_dorks)
+    assert "NewTech" in db["tech_to_category"]

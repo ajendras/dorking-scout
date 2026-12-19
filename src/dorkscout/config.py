@@ -1,283 +1,230 @@
-"""Configuration and curated dork database for Dork Scout.
+"""Configuration for Dork Scout using Pydantic BaseSettings.
 
-Now powered by Pydantic BaseSettings for robust validation, type hints,
-environment variable support (DORKSCOUT_* prefix), and .env files.
-Nested models for Ollama, alerts, and per-engine settings.
-The CONFIG.md section is auto-generated from model field metadata.
-All previous constants and helper functions are preserved for
-full backward compatibility.
+Supports environment variables (DORKSCOUT_* prefix), .env files, validation,
+and legacy top-level constants for backward compatibility with dorks.py,
+tests, and the rest of the codebase.
 """
 
-import copy
 import json
-import os
+from copy import deepcopy
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Set
+from typing import Any, Dict, List, Optional
 
-import httpx
-from pydantic import BaseModel, Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-from .models import Category, DorkPattern
 
-ROOT_DIR = Path(__file__).resolve().parent.parent.parent
-
-# Support docker-mounted config directory (as documented in README and docker-compose.yml)
-CONFIG_DIR = ROOT_DIR / "config"
-
-
-class OllamaSettings(BaseModel):
-    """Ollama configuration for LLM-based dork generation."""
-
-    url: str = Field(
-        default="http://localhost:11434/api",
-        description="Base URL for the Ollama REST API",
-    )
-    model: str = Field(
-        default="llama3.2",
-        description="Model name to use for generating dorks (must be pulled locally)",
-    )
-
-
-class AlertSettings(BaseModel):
-    """Alert configuration for scheduled jobs (email, webhook, telegram)."""
-
-    smtp: Dict[str, Any] = Field(
-        default_factory=dict,
-        description="SMTP settings for email alerts",
-    )
-    webhook: Dict[str, Any] = Field(
-        default_factory=dict,
-        description="Default webhook configuration",
-    )
-    telegram: Dict[str, Any] = Field(
-        default_factory=dict,
-        description="Telegram bot settings",
-    )
-
-
-class EngineSettings(BaseModel):
-    """Per-search-engine configuration (timeouts, user agents)."""
-
-    timeout: float = Field(default=10.0, description="Timeout in seconds per request")
-    user_agent: str = Field(
-        default="Mozilla/5.0 (compatible; DorkScout/0.1.0; +https://github.com/ajendras/dorking-scout)",
-        description="Custom User-Agent string",
-    )
-
-
-class DorkScoutSettings(BaseSettings):
-    """Main settings class using Pydantic with env var support."""
+class Settings(BaseSettings):
+    """Main settings model. All values can be overridden via env vars or .env."""
 
     model_config = SettingsConfigDict(
-        env_prefix="DORKSCOUT_",
         env_file=".env",
-        env_file_encoding="utf-8",
+        env_prefix="DORKSCOUT_",
         extra="ignore",
+        validate_default=True,
     )
 
-    ollama: OllamaSettings = Field(default_factory=OllamaSettings)
-    alert: AlertSettings = Field(default_factory=AlertSettings)
-    engines: Dict[str, EngineSettings] = Field(default_factory=dict)
-    db_path: Path = Field(
-        default=ROOT_DIR / "data" / "dorkscout.db",
-        description="Path to SQLite database",
-    )
-    enable_api_key_auth: bool = Field(
-        default=False,
-        description="Whether to require API key for /api/* endpoints",
-    )
-    api_key: str = Field(
-        default="dev-key-change-in-production",
-        description="The API key to use if auth is enabled",
-    )
-    big_brand_keywords: List[str] = Field(
-        default_factory=lambda: [
-            "amazon", "ebay", "etsy", "shopify", "walmart", "target", "aliexpress",
-            "bigcartel", "squarespace", "wix", "weebly",
-        ],
-        description="Keywords for relevance scoring (penalized brands)",
-    )
-    noise_domains: Set[str] = Field(
-        default_factory=set,
-        description="Set of noise domains/keywords to exclude from results",
-    )
-
-    @model_validator(mode="after")
-    def load_custom_noise(self) -> "DorkScoutSettings":
-        if not self.noise_domains:
-            self.noise_domains = _load_noise_domains()
-        return self
-
-
-def _get_default_noise_domains() -> Set[str]:
-    """Default noise domains (marketplaces, big brands, common hosting)."""
-    return {
-        "amazon.com", "amazon.co.uk", "amazon.ca", "amazon.de", "amazon.fr",
-        "ebay.com", "ebay.co.uk", "ebay.ca", "ebay.de", "ebay.fr",
-        "etsy.com", "aliexpress.com", "alibaba.com", "walmart.com",
-        "target.com", "bestbuy.com", "shopify.com", ".myshopify.com",
-        "bigcartel.com", "squarespace.com", "wix.com", "weebly.com",
-        "wordpress.com", "blogspot.com", "tumblr.com", "godaddy.com",
-        "facebook.com", "instagram.com", "pinterest.com", "linkedin.com",
-        "twitter.com", "tiktok.com", "youtube.com", "reddit.com",
-        "craigslist.org", "fiverr.com", "upwork.com",
+    db_path: Path = Path("dorkscout.db")
+    dorks_json_path: Path = Path("dorks.json")
+    noise_domains_path: Path = Path("config/noise_domains.txt")
+    ollama_url: str = "http://localhost:11434/api/generate"
+    ollama_model: str = "llama3.2"
+    enable_api_key_auth: bool = False
+    api_key: str = "change-me-in-production"
+    search_engines: List[str] = ["google", "bing", "duckduckgo", "baidu", "yandex"]
+    default_timeout: int = 10
+    big_brand_keywords: List[str] = [
+        "amazon",
+        "etsy",
+        "ebay",
+        "walmart",
+        "target",
+        "alibaba",
+        "shopify.com",
+        "bigcartel",
+        "squareup",
+        "paypal.com",
+        "stripe.com",
+    ]
+    alert: Dict[str, Any] = {
+        "smtp": {
+            "host": "smtp.gmail.com",
+            "port": 587,
+            "user": "",
+            "password": "",
+            "from_email": "alerts@dorkscout.local",
+        },
+        "webhook": {},
     }
+    telegram_bot_token: str = ""
 
 
-def _load_noise_domains() -> Set[str]:
-    """Load noise domains from optional config/noise_domains.txt or return defaults.
+settings = Settings()
 
-    The file supports one entry per line; lines starting with # are comments.
-    Entries can be full domains or substrings used by is_noise_domain().
-    """
-    noise = _get_default_noise_domains()
-    noise_file = CONFIG_DIR / "noise_domains.txt"
-    if noise_file.exists():
-        try:
-            with open(noise_file, "r", encoding="utf-8") as f:
-                for line in f:
-                    stripped = line.strip().lower()
-                    if stripped and not stripped.startswith("#"):
-                        noise.add(stripped)
-        except Exception as exc:  # pragma: no cover
-            print(f"Warning: could not load {noise_file}: {exc}")
-    return noise
-
-
-# Initialize settings (triggers validator + noise loading)
-settings = DorkScoutSettings()
-
-# Backward-compatibility constants (preserves all previous API)
-NOISE_DOMAINS: Set[str] = settings.noise_domains
+# Legacy constants exported for compatibility with dorks.py, tests, API, scheduler, etc.
+DORKS_JSON_PATH: str = str(settings.dorks_json_path)
+DB_PATH: str = str(settings.db_path)
 BIG_BRAND_KEYWORDS: List[str] = settings.big_brand_keywords
-SEARCH_ENGINES = ["google", "bing", "duckduckgo", "baidu", "yandex"]
-OLLAMA_CONFIG = settings.ollama
-ALERT_CONFIG = settings.alert
-DB_PATH = settings.db_path
-
-
-def is_api_auth_enabled() -> bool:
-    """Return whether API key authentication is enabled."""
-    return settings.enable_api_key_auth
-
-
-def get_api_key() -> str:
-    """Return the configured API key."""
-    return settings.api_key
-
-
-def get_engine_timeout(engine: str = "google") -> float:
-    """Return per-engine timeout (falls back to default)."""
-    eng = settings.engines.get(engine) or EngineSettings()
-    return eng.timeout
-
-
-def get_user_agent(engine: str = "google") -> str:
-    """Return per-engine User-Agent string."""
-    eng = settings.engines.get(engine) or EngineSettings()
-    return eng.user_agent
-
-
-def get_search_engines() -> List[str]:
-    """Return list of supported search engines."""
-    return SEARCH_ENGINES
-
-
-def get_alert_config() -> Dict[str, Any]:
-    """Return a deep copy of alert config for safe use by scheduler etc."""
-    if hasattr(settings.alert, "model_dump"):
-        return copy.deepcopy(settings.alert.model_dump())
-    return copy.deepcopy(ALERT_CONFIG)
-
-
-def load_dorks(override_path: Optional[Path] = None) -> Dict[str, Any]:
-    """Load and deep-merge the dork database with optional user override.
-
-    The override (dorks.json in CONFIG_DIR by default) is merged into
-    the built-in DEFAULT_DORK_DB. Duplicate patterns are skipped.
-    """
-    db = copy.deepcopy(DEFAULT_DORK_DB)
-    dorks_file = override_path or (CONFIG_DIR / "dorks.json")
-    if dorks_file.exists():
-        try:
-            with open(dorks_file, "r", encoding="utf-8") as f:
-                custom = json.load(f)
-            if "categories" in custom:
-                db.setdefault("categories", {}).update(custom["categories"])
-            if "tech_to_category" in custom:
-                db.setdefault("tech_to_category", {}).update(custom["tech_to_category"])
-            if "dorks" in custom:
-                for tech, patterns in custom["dorks"].items():
-                    db.setdefault("dorks", {}).setdefault(tech, [])
-                    existing = {p["pattern"] for p in db["dorks"].get(tech, [])}
-                    for p in patterns:
-                        if p.get("pattern") not in existing:
-                            db["dorks"][tech].append(p)
-        except Exception as exc:  # pragma: no cover
-            print(f"Warning: failed to load custom dorks from {dorks_file}: {exc}")
-    return db
-
-
-# Curated default dork database (payment gateways, platforms, niches, documents)
+OLLAMA_CONFIG: Dict[str, str] = {
+    "url": settings.ollama_url,
+    "model": settings.ollama_model,
+}
+ALERT_CONFIG: Dict[str, Any] = settings.alert
 DEFAULT_DORK_DB: Dict[str, Any] = {
     "categories": {
         "payment_gateways": {
             "name": "Payment Gateways",
-            "description": "Major payment processors and gateways",
-            "techs": ["Stripe", "PayPal", "Braintree", "Square", "Adyen"],
+            "techs": {
+                "Stripe": {
+                    "dorks": [
+                        {"pattern": '"powered by stripe" OR "checkout.stripe"', "engine": "google"},
+                        {"pattern": 'intitle:"stripe" "payment"', "engine": "bing"},
+                    ]
+                },
+                "PayPal": {
+                    "dorks": [
+                        {"pattern": '"paypal" "checkout" -site:paypal.com', "engine": "google"},
+                    ]
+                },
+                "Braintree": {
+                    "dorks": [
+                        {"pattern": '"braintree" OR "braintreepayments"', "engine": "google"},
+                    ]
+                },
+            },
         },
         "platforms": {
-            "name": "Platforms & CMS",
-            "description": "E-commerce platforms and content management systems",
-            "techs": ["Shopify", "WooCommerce", "Magento", "BigCommerce"],
+            "name": "Platforms",
+            "techs": {
+                "Shopify": {
+                    "dorks": [
+                        {"pattern": '".myshopify.com" OR "powered by shopify"', "engine": "google"},
+                    ]
+                },
+                "WordPress": {
+                    "dorks": [
+                        {"pattern": '"/wp-content/" OR "wordpress"', "engine": "google"},
+                    ]
+                },
+            },
         },
         "niches": {
             "name": "Product Niches",
-            "description": "Specialized product verticals",
-            "techs": ["Coffee", "Books", "Vintage", "Handmade"],
+            "techs": {
+                "Coffee": {
+                    "dorks": [
+                        {"pattern": 'coffee shop -site:starbucks.com', "engine": "google"},
+                    ]
+                },
+            },
         },
         "documents": {
             "name": "Documents",
-            "description": "Advanced operators for PDFs, contracts, resumes etc.",
-            "techs": ["PDF", "Invoice", "Resume", "Contract"],
+            "techs": {
+                "Reports": {
+                    "dorks": [
+                        {"pattern": 'filetype:pdf intitle:"report" OR intitle:"financial"', "engine": "google"},
+                    ]
+                },
+            },
         },
     },
     "tech_to_category": {
         "Stripe": "payment_gateways",
         "PayPal": "payment_gateways",
+        "Braintree": "payment_gateways",
         "Shopify": "platforms",
-        "WooCommerce": "platforms",
+        "WordPress": "platforms",
         "Coffee": "niches",
-        "Books": "niches",
-    },
-    "dorks": {
-        "Stripe": [
-            {"pattern": '"powered by stripe" OR "checkout.stripe.com"', "engine": "google", "category": "payment_gateways"},
-            {"pattern": 'inurl:stripe intitle:"checkout"', "engine": "bing", "category": "payment_gateways"},
-        ],
-        "Shopify": [
-            {"pattern": '".myshopify.com" OR "powered by shopify"', "engine": "google", "category": "platforms"},
-            {"pattern": 'intitle:"shopify" filetype:xml', "engine": "duckduckgo", "category": "platforms"},
-        ],
-        # additional patterns abbreviated for brevity - full set in production
+        "Reports": "documents",
     },
 }
 
 
-def validate_dork_database() -> None:
-    """Validate the loaded dork database using Pydantic models."""
-    db = load_dorks()
-    for cat_data in db.get("categories", {}).values():
-        Category.model_validate(cat_data)
-    for tech_patterns in db.get("dorks", {}).values():
-        for p in tech_patterns:
-            DorkPattern.model_validate(p)
+def get_alert_config() -> Dict[str, Any]:
+    """Return a deep copy of alert settings (SMTP, webhook, Telegram)."""
+    return deepcopy(ALERT_CONFIG)
 
 
-validate_dork_database()
+def get_search_engines() -> List[str]:
+    """Return list of supported search engines (configurable via env)."""
+    return list(settings.search_engines)
 
 
-def get_noise_domains() -> Set[str]:
-    """Return a fresh copy of the noise domains set (for tests and callers)."""
-    return set(NOISE_DOMAINS)
+def get_engine_timeout(engine: Optional[str] = None) -> int:
+    """Return timeout for an engine (or global default)."""
+    return settings.default_timeout
+
+
+def is_api_auth_enabled() -> bool:
+    """Check if API key auth middleware is active."""
+    return settings.enable_api_key_auth
+
+
+def get_api_key() -> str:
+    """Return the configured API key (used by verify_api_key)."""
+    return settings.api_key
+
+
+def get_dorks_json_path() -> str:
+    """Return path to optional user override dorks.json."""
+    return DORKS_JSON_PATH
+
+
+def load_dork_database() -> Dict[str, Any]:
+    """Load built-in DEFAULT_DORK_DB and deep-merge any custom dorks.json."""
+    db = deepcopy(DEFAULT_DORK_DB)
+    json_path = Path(DORKS_JSON_PATH)
+    if json_path.exists():
+        try:
+            with open(json_path, "r", encoding="utf-8") as f:
+                user_db: Dict[str, Any] = json.load(f)
+            for cat_name, cat_data in user_db.get("categories", {}).items():
+                if cat_name in db["categories"]:
+                    for t_name, t_data in cat_data.get("techs", {}).items():
+                        if t_name in db["categories"][cat_name]["techs"]:
+                            db["categories"][cat_name]["techs"][t_name]["dorks"].extend(
+                                t_data.get("dorks", [])
+                            )
+                        else:
+                            db["categories"][cat_name]["techs"][t_name] = t_data
+                else:
+                    db["categories"][cat_name] = cat_data
+            db.setdefault("tech_to_category", {}).update(
+                user_db.get("tech_to_category", {})
+            )
+        except Exception as exc:  # pylint: disable=broad-except
+            print(f"Warning: failed to load custom dorks from {json_path}: {exc}")
+    return db
+
+
+def validate_dork_database(db: Dict[str, Any]) -> None:
+    """Basic structural validation (used by load_dorks and tests)."""
+    if "categories" not in db or "tech_to_category" not in db:
+        raise ValueError("Invalid dork database: missing top-level keys")
+    for cat_name, cat_data in db["categories"].items():
+        if "techs" not in cat_data:
+            raise ValueError(f"Category {cat_name} missing 'techs'")
+        for tech_name, tech_data in cat_data["techs"].items():
+            if "dorks" not in tech_data or not isinstance(tech_data["dorks"], list):
+                raise ValueError(f"Tech {tech_name} missing dorks list")
+    for tech, cat in db["tech_to_category"].items():
+        if cat not in db["categories"]:
+            raise ValueError(f"tech_to_category maps {tech} to unknown category {cat}")
+
+
+__all__ = [
+    "settings",
+    "DORKS_JSON_PATH",
+    "DEFAULT_DORK_DB",
+    "ALERT_CONFIG",
+    "OLLAMA_CONFIG",
+    "BIG_BRAND_KEYWORDS",
+    "get_alert_config",
+    "get_search_engines",
+    "get_engine_timeout",
+    "is_api_auth_enabled",
+    "get_api_key",
+    "get_dorks_json_path",
+    "load_dork_database",
+    "validate_dork_database",
+]
