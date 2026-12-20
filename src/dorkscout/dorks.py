@@ -1,25 +1,195 @@
-"""Dork database loading, query building, LLM generation and catalog helpers.
+"""Dork database, loading, query building and LLM generation helper.
 
-Uses the merged database from config.py (DEFAULT_DORK_DB + optional dorks.json).
-All public functions are unchanged from previous versions.
+All heavy logic is kept here; configuration (including the restored
+OLLAMA_CONFIG after the Pydantic migration) lives in config.py.
 """
 
+import asyncio
 import json
-from functools import lru_cache
-from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 import httpx
-from pydantic import ValidationError
 
 from .config import (
     DEFAULT_DORK_DB,
-    DORKS_JSON_PATH,
     OLLAMA_CONFIG,
-    load_dork_database,
+    load_dorks,
     validate_dork_database,
 )
 from .models import DorkPattern
+
+
+def get_dorks(
+    category: Optional[str] = None, tech: Optional[str] = None
+) -> List[DorkPattern]:
+    """Return validated DorkPattern objects for a category or tech.
+
+    If both are None, returns patterns for all technologies.
+    """
+    db = load_dorks()
+    dork_dict = db.get("dorks", {})
+
+    if tech:
+        raw = dork_dict.get(tech, [])
+        return [DorkPattern.model_validate(p) for p in raw]
+
+    if category:
+        t2c = db.get("tech_to_category", {})
+        matching_techs = [t for t, c in t2c.items() if c == category]
+        raw = []
+        for t in matching_techs:
+            raw.extend(dork_dict.get(t, []))
+        return [DorkPattern.model_validate(p) for p in raw]
+
+    # all patterns
+    raw = []
+    for patterns in dork_dict.values():
+        raw.extend(patterns)
+    return [DorkPattern.model_validate(p) for p in raw]
+
+
+def build_query(dork: DorkPattern, term: str = "") -> str:
+    """Build a search query, automatically quoting the term when needed.
+
+    Advanced operators (filetype:, intitle:, inurl:, OR, etc.) are
+    preserved; the term is only quoted if it is not already.
+    """
+    pattern = dork.pattern.strip()
+    if not term:
+        return pattern
+
+    cleaned_term = term.strip()
+    # do not quote if it already looks like a complex operator expression
+    if '"' in cleaned_term or any(
+        op in cleaned_term for op in (":", "OR", "AND", "-", "site:", "inurl:")
+    ):
+        return f"{pattern} {cleaned_term}"
+
+    quoted = f'"{cleaned_term}"'
+    return f"{pattern} {quoted}".strip()
+
+
+async def generate_dorks_for_tech(
+    tech_name: str,
+    category: Optional[str] = None,
+    num_dorks: int = 4,
+) -> List[DorkPattern]:
+    """Generate high-quality dorks for an unknown technology using Ollama.
+
+    Falls back to a generic pattern if Ollama is unavailable.
+    """
+    if not OLLAMA_CONFIG.get("base_url"):
+        return _generic_fallback(tech_name, category or "platforms", num_dorks)
+
+    prompt = (
+        f"Generate exactly {num_dorks} high-signal Google/Bing dorks for "
+        f"the technology named '{tech_name}'. Return ONLY a valid JSON "
+        f"array of objects, each with keys: pattern, engine (one of "
+        f"google|bing|duckduckgo|baidu|yandex), category. Use advanced "
+        f"operators where appropriate. Example output: "
+        f'[{{"pattern": "\\"powered by {tech_name}\\"", '
+        f'"engine": "google", "category": "{category or "platforms"}"}}]'
+    )
+
+    try:
+        async with httpx.AsyncClient(
+            timeout=OLLAMA_CONFIG["timeout"]
+        ) as client:
+            resp = await client.post(
+                f"{OLLAMA_CONFIG['base_url']}/api/generate",
+                json={
+                    "model": OLLAMA_CONFIG["model"],
+                    "prompt": prompt,
+                    "format": "json",
+                    "stream": False,
+                },
+            )
+            resp.raise_for_status()
+            data = resp.json()
+            response_text = data.get("response", "[]").strip()
+            generated = json.loads(response_text)
+            if isinstance(generated, dict):
+                generated = [generated]
+
+            patterns = []
+            for item in generated[:num_dorks]:
+                item.setdefault("category", category or "platforms")
+                patterns.append(DorkPattern.model_validate(item))
+            return patterns
+    except Exception:  # pylint: disable=broad-except
+        return _generic_fallback(tech_name, category or "platforms", num_dorks)
+
+
+def _generic_fallback(
+    tech_name: str, category: str, num_dorks: int
+) -> List[DorkPattern]:
+    """Simple fallback when LLM is unavailable."""
+    base = f'"{tech_name.lower()}"'
+    return [
+        DorkPattern(
+            pattern=f'{base} ("powered by" OR inurl:admin OR intitle:dashboard)',
+            engine="google",
+            category=category,
+        )
+        for _ in range(num_dorks)
+    ]
+
+
+def list_all_techs() -> List[str]:
+    """Return every technology that has at least one dork."""
+    db = load_dorks()
+    return sorted(db.get("dorks", {}).keys())
+
+
+def get_tech_to_category() -> Dict[str, str]:
+    """Return mapping from technology name to its category."""
+    db = load_dorks()
+    return db.get("tech_to_category", {})
+
+
+def get_category_choices() -> List[Dict[str, str]]:
+    """Return list of category metadata for UI/CLI prompts."""
+    db = load_dorks()
+    cats = db.get("categories", {})
+    return [
+        {
+            "id": cid,
+            "name": data.get("name", cid),
+            "icon": data.get("icon", "🔎"),
+            "description": data.get("description", ""),
+        }
+        for cid, data in cats.items()
+    ]
+
+
+def get_tech_choices_for_category(category: str) -> List[str]:
+    """Return technologies belonging to a given category."""
+    db = load_dorks()
+    t2c = db.get("tech_to_category", {})
+    return sorted(t for t, c in t2c.items() if c == category)
+
+
+def get_dork_summary() -> List[Dict[str, Any]]:
+    """Return summary of categories with tech and dork counts."""
+    db = load_dorks()
+    cats = db.get("categories", {})
+    dorks_db = db.get("dorks", {})
+    t2c = db.get("tech_to_category", {})
+    summary = []
+    for cat_id, cat_data in cats.items():
+        techs = [t for t, c in t2c.items() if c == cat_id]
+        total_dorks = sum(len(dorks_db.get(t, [])) for t in techs)
+        summary.append(
+            {
+                "category": cat_id,
+                "name": cat_data.get("name", cat_id),
+                "tech_count": len(techs),
+                "dork_count": total_dorks,
+                "icon": cat_data.get("icon", "🔎"),
+            }
+        )
+    return summary
+
 
 __all__ = [
     "build_query",
@@ -31,219 +201,5 @@ __all__ = [
     "get_tech_to_category",
     "list_all_techs",
     "load_dorks",
+    "validate_dork_database",
 ]
-
-
-def load_dorks() -> Dict[str, Any]:
-    """Load and validate the merged dork database (defaults + user override)."""
-    db = load_dork_database()
-    validate_dork_database(db)
-    return db
-
-
-@lru_cache(maxsize=16)
-def get_dorks(
-    category: Optional[str] = None, tech: Optional[str] = None
-) -> List[DorkPattern]:
-    """Return DorkPattern objects for a category, tech, or everything.
-
-    Raises ValueError for unknown category/tech.
-    """
-    db = load_dorks()
-    patterns: List[DorkPattern] = []
-
-    if tech:
-        cat = get_tech_to_category().get(tech)
-        if not cat or cat not in db.get("categories", {}):
-            raise ValueError(f"Technology '{tech}' not found in dork database")
-        tech_data = db["categories"][cat]["techs"].get(tech, {})
-        for item in tech_data.get("dorks", []):
-            try:
-                patterns.append(
-                    DorkPattern(
-                        pattern=item["pattern"],
-                        engine=item.get("engine", "google"),
-                        tech=tech,
-                        category=cat,
-                    )
-                )
-            except ValidationError:
-                continue
-    elif category:
-        if category not in db.get("categories", {}):
-            raise ValueError(f"Category '{category}' not found")
-        for t_name, t_data in db["categories"][category].get("techs", {}).items():
-            for item in t_data.get("dorks", []):
-                try:
-                    patterns.append(
-                        DorkPattern(
-                            pattern=item["pattern"],
-                            engine=item.get("engine", "google"),
-                            tech=t_name,
-                            category=category,
-                        )
-                    )
-                except ValidationError:
-                    continue
-    else:
-        for c_name, c_data in db.get("categories", {}).items():
-            for t_name, t_data in c_data.get("techs", {}).items():
-                for item in t_data.get("dorks", []):
-                    try:
-                        patterns.append(
-                            DorkPattern(
-                                pattern=item["pattern"],
-                                engine=item.get("engine", "google"),
-                                tech=t_name,
-                                category=c_name,
-                            )
-                        )
-                    except ValidationError:
-                        continue
-    return patterns
-
-
-def build_query(dork: DorkPattern, term: str = "") -> str:
-    """Build final search query.
-
-    Automatically quotes the term (unless it already contains operators)
-    and preserves advanced operators from the base pattern.
-    """
-    base = dork.pattern.strip()
-    if not term:
-        return base
-    term = term.strip()
-    if not (
-        term.startswith(('"', "'"))
-        or any(op in term for op in [":", "intitle:", "inurl:", "filetype:"])
-    ):
-        term = f'"{term}"'
-    if any(op in base.upper() for op in [" OR ", " | "]):
-        return f"({base}) {term}"
-    return f"{base} {term}"
-
-
-async def generate_dorks_for_tech(
-    tech_name: str,
-    category: Optional[str] = None,
-    num_dorks: int = 4,
-) -> List[DorkPattern]:
-    """Generate high-quality dorks for unknown tech via local Ollama.
-
-    Falls back to a generic pattern if Ollama is unavailable or returns
-    invalid JSON. Returned patterns are always validated Pydantic models.
-    """
-    if category is None:
-        category = get_tech_to_category().get(tech_name, "platforms")
-
-    prompt = (
-        f"You are an OSINT expert. Generate exactly {num_dorks} unique, "
-        f"high-signal dorks for detecting sites using '{tech_name}'.\n"
-        "Return ONLY a JSON array of objects with 'pattern' and 'engine'.\n"
-        'Example: [{"pattern": "\\"powered by ' + tech_name.lower() + '\\"", "engine": "google"}]'
-    )
-
-    try:
-        async with httpx.AsyncClient(timeout=20.0) as client:
-            resp = await client.post(
-                OLLAMA_CONFIG["url"],
-                json={
-                    "model": OLLAMA_CONFIG["model"],
-                    "prompt": prompt,
-                    "stream": False,
-                    "format": "json",
-                },
-            )
-            resp.raise_for_status()
-            data = resp.json()
-            raw = data.get("response", "[]").strip()
-            generated = json.loads(raw)
-            if not isinstance(generated, list):
-                generated = [generated]
-
-            patterns = []
-            for item in generated[:num_dorks]:
-                if isinstance(item, dict):
-                    item.setdefault("engine", "google")
-                    item["tech"] = tech_name
-                    item["category"] = category
-                    patterns.append(DorkPattern.model_validate(item))
-            if patterns:
-                return patterns
-    except Exception:  # pylint: disable=broad-except
-        pass
-
-    # Generic fallback
-    return [
-        DorkPattern(
-            pattern=f'"powered by {tech_name.lower()}" OR inurl:{tech_name.lower()}',
-            engine="google",
-            tech=tech_name,
-            category=category,
-        )
-    ]
-
-
-def get_tech_to_category() -> Dict[str, str]:
-    """Return tech -> category mapping from the loaded database."""
-    db = load_dorks()
-    return db.get("tech_to_category", {})
-
-
-def list_all_techs() -> List[str]:
-    """Return sorted list of every technology with dorks."""
-    db = load_dorks()
-    techs: set[str] = set()
-    for cat_data in db.get("categories", {}).values():
-        techs.update(cat_data.get("techs", {}).keys())
-    return sorted(techs)
-
-
-def get_category_choices() -> List[Dict[str, Any]]:
-    """Return category metadata (name, counts) for UI/CLI wizards."""
-    db = load_dorks()
-    choices = []
-    for key, data in db.get("categories", {}).items():
-        techs = list(data.get("techs", {}).keys())
-        dork_count = sum(
-            len(t.get("dorks", [])) for t in data.get("techs", {}).values()
-        )
-        choices.append(
-            {
-                "key": key,
-                "name": data.get("name", key.replace("_", " ").title()),
-                "tech_count": len(techs),
-                "dork_count": dork_count,
-                "techs": techs,
-            }
-        )
-    return choices
-
-
-def get_tech_choices_for_category(category: str) -> List[str]:
-    """Return list of technologies belonging to a category."""
-    db = load_dorks()
-    cats = db.get("categories", {})
-    if category not in cats:
-        return []
-    return list(cats[category].get("techs", {}).keys())
-
-
-def get_dork_summary() -> Dict[str, Any]:
-    """Return hierarchical summary (used by CLI ``dork-scout list``)."""
-    db = load_dorks()
-    summary: Dict[str, Any] = {}
-    for c_name, c_data in db.get("categories", {}).items():
-        techs = {}
-        total_dorks = 0
-        for t_name, t_data in c_data.get("techs", {}).items():
-            count = len(t_data.get("dorks", []))
-            techs[t_name] = count
-            total_dorks += count
-        summary[c_name] = {
-            "name": c_data.get("name", c_name.title()),
-            "tech_count": len(techs),
-            "dork_count": total_dorks,
-            "techs": techs,
-        }
-    return summary
