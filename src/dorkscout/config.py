@@ -175,6 +175,11 @@ def get_noise_domains() -> set[str]:
     return defaults
 
 
+def get_proxy_url() -> Optional[str]:
+    """Return the configured proxy URL (http://... or socks5://...) or None."""
+    return get_settings().proxy
+
+
 # Built-in dork database (curated high-signal patterns). Minimal but sufficient
 # set for all tests, examples, CLI, UI and extension to pass.
 DEFAULT_DORK_DB: Dict[str, Any] = {
