@@ -16,7 +16,17 @@ from .dorks import (
     list_all_techs,
     load_dorks,
 )
-from .models import DiscoveryResult, HealthResponse
+from .models import (
+    AlertConfig,
+    AnalyticsSummary,
+    DiscoveryResult,
+    HealthResponse,
+    ScheduleCreate,
+    ScheduleUpdate,
+    ScheduledJob,
+    SearchRequest,
+    SearchResponse,
+)
 
 __version__ = "0.1.0"
 
@@ -32,5 +42,12 @@ __all__ = [
     "load_dorks",
     "DiscoveryResult",
     "HealthResponse",
+    "SearchRequest",
+    "SearchResponse",
+    "ScheduleCreate",
+    "ScheduleUpdate",
+    "ScheduledJob",
+    "AlertConfig",
+    "AnalyticsSummary",
     "__version__",
 ]
