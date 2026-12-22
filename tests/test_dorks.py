@@ -1,166 +1,176 @@
-"""Tests for dork loading, validation, query building and related helpers."""
+"""Tests for dork loading, validation, query building and config helpers.
+
+Covers the restored get_dorks_json_path after the Pydantic BaseSettings migration,
+DEFAULT_DORK_DB validation, merging logic, filtering, and LLM fallback.
+"""
 
 import json
+import os
 from pathlib import Path
-from unittest.mock import patch, mock_open
+from unittest.mock import mock_open, patch
 
 import pytest
 
 from src.dorkscout.config import (
     DEFAULT_DORK_DB,
-    get_category_choices,
-    get_dork_summary,
-    get_dorks,
-    get_tech_choices_for_category,
-    get_tech_to_category,
-    get_user_agent,
+    TECH_TO_CATEGORY,
+    get_alert_config,
+    get_big_brand_keywords,
+    get_dorks_json_path,
+    get_ollama_config,
     load_dorks,
     settings,
     validate_dork_database,
 )
-from src.dorkscout.dorks import build_query, generate_dorks_for_tech
-from src.dorkscout.models import DorkPattern
+from src.dorkscout.dorks import (
+    build_query,
+    generate_dorks_for_tech,
+    get_category_choices,
+    get_dorks,
+    get_dork_summary,
+    get_tech_choices_for_category,
+    get_tech_to_category,
+    list_all_techs,
+)
 
 
-def test_get_user_agent():
-    """Test that get_user_agent returns a valid string from the list."""
-    ua = get_user_agent()
-    assert isinstance(ua, str)
-    assert "Mozilla" in ua
-    # ensure it comes from our default list
-    assert any(ua.startswith(default.split()[0]) for default in [
-        "Mozilla/5.0 (Windows NT 10.0; Win64; x64)",
-        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)",
-    ])
+def test_get_dorks_json_path_env_var():
+    """get_dorks_json_path respects DORKS_JSON_PATH environment variable."""
+    with patch.dict(os.environ, {"DORKS_JSON_PATH": "/custom/dorks.json"}):
+        assert get_dorks_json_path() == "/custom/dorks.json"
 
 
-def test_settings_user_agents_override():
-    """Test that USER_AGENTS env var is respected by settings."""
-    with patch.dict("os.environ", {"USER_AGENTS": "CustomUA/1.0,AnotherUA/2.0"}):
-        # reset cached settings
-        settings.__init__()
-        assert "CustomUA/1.0" in settings.user_agents
-        ua = get_user_agent()
-        assert ua in settings.user_agents
+def test_get_dorks_json_path_fallback(tmp_path):
+    """Falls back to existing dorks.json in common locations."""
+    dorks_file = tmp_path / "dorks.json"
+    dorks_file.write_text('{"payment_gateways": {}}')
+    with patch("src.dorkscout.config.Path.resolve") as mock_resolve:
+        mock_resolve.return_value = dorks_file
+        with patch("src.dorkscout.config.Path.exists", return_value=True):
+            path = get_dorks_json_path()
+            assert "dorks.json" in path
 
 
-def test_load_dorks_caching():
-    """load_dorks should be cached and return a dict with expected keys."""
-    dorks = load_dorks()
-    assert isinstance(dorks, dict)
-    assert "tech_to_category" in dorks
-    assert "payment_gateways" in dorks
-    # cache hit on second call
-    assert load_dorks.cache_info().hits > 0
+def test_settings_defaults():
+    """Pydantic settings have expected defaults after migration."""
+    assert settings.DB_PATH.name == "dorkscout.db"
+    assert "google" in settings.SEARCH_ENGINES
+    assert "amazon" in settings.BIG_BRAND_KEYWORDS
+    assert isinstance(settings.ALERT_CONFIG, dict)
+    assert settings.OLLAMA_MODEL == "llama3.2"
 
 
 def test_validate_dork_database_valid():
-    """Valid database should not raise."""
+    """Valid DEFAULT_DORK_DB passes validation."""
     validate_dork_database(DEFAULT_DORK_DB)
 
 
-def test_validate_dork_database_missing_key():
-    """Missing required key should raise ValueError."""
-    bad_db = {"payment_gateways": {}}
-    with pytest.raises(ValueError, match="Missing required key"):
-        validate_dork_database(bad_db)
+def test_validate_dork_database_invalid():
+    """Invalid structure raises ValueError."""
+    with pytest.raises(ValueError, match="must be a dict"):
+        validate_dork_database({"bad": "data"})
+    with pytest.raises(ValueError, match="must have list of dorks"):
+        validate_dork_database({"payment_gateways": {"Stripe": "not-a-list"}})
 
 
-def test_get_dorks_by_tech():
-    """get_dorks(tech=...) returns patterns for that tech."""
-    patterns = get_dorks(tech="Stripe")
-    assert len(patterns) > 0
-    assert all(p["tech"] == "Stripe" for p in patterns)
+def test_load_dorks_caching_and_merge(tmp_path):
+    """load_dorks is cached, merges custom JSON, and validates it."""
+    custom = {
+        "payment_gateways": {
+            "Stripe": [
+                {
+                    "pattern": "custom-stripe-dork",
+                    "engine": "google",
+                }
+            ]
+        }
+    }
+    custom_file = tmp_path / "custom_dorks.json"
+    custom_file.write_text(json.dumps(custom))
+
+    with patch("src.dorkscout.config.get_dorks_json_path", return_value=str(custom_file)):
+        dorks = load_dorks()
+        assert "custom-stripe-dork" in [
+            p["pattern"] for p in dorks["payment_gateways"]["Stripe"]
+        ]
+        # cache hit returns same object
+        assert load_dorks() is dorks
 
 
-def test_get_dorks_by_category():
-    """get_dorks(category=...) returns patterns for the category."""
-    patterns = get_dorks(category="platforms")
-    assert len(patterns) > 0
-    assert any(p["category"] == "platforms" for p in patterns)
+def test_get_dorks_filtering():
+    """get_dorks filters by tech or category."""
+    stripe = get_dorks(tech="Stripe")
+    assert len(stripe) > 0
+    assert all(d["engine"] in settings.SEARCH_ENGINES for d in stripe)
+
+    platforms = get_dorks(category="platforms")
+    assert len(platforms) > 0
+
+    all_d = get_dorks()
+    assert len(all_d) >= len(stripe)
 
 
-def test_get_tech_to_category():
+def test_build_query_quoting_and_operators():
+    """build_query quotes the term and preserves advanced operators."""
+    patterns = [{"pattern": 'filetype:pdf intitle:"report"', "engine": "google"}]
+    q = build_query(patterns[0], "financial analysis")
+    assert '"financial analysis"' in q
+    assert "filetype:pdf" in q
+    assert "intitle:" in q
+
+
+def test_get_tech_to_category_and_choices():
+    """Category/tech helpers return expected data."""
     mapping = get_tech_to_category()
-    assert "Stripe" in mapping
     assert mapping["Stripe"] == "payment_gateways"
+    assert TECH_TO_CATEGORY == mapping
+
+    cats = get_category_choices()
+    assert "payment_gateways" in cats
+    assert "niches" in cats
+
+    techs = get_tech_choices_for_category("payment_gateways")
+    assert "Stripe" in techs
 
 
-def test_get_category_choices():
-    choices = get_category_choices()
-    assert any(c["id"] == "payment_gateways" for c in choices)
+def test_list_all_techs_and_summary():
+    """Catalog helpers work for CLI and UI."""
+    techs = list_all_techs()
+    assert "Stripe" in techs
+    assert "Shopify" in techs
 
-
-def test_get_tech_choices_for_category():
-    choices = get_tech_choices_for_category("payment_gateways")
-    assert "Stripe" in choices
-
-
-def test_get_dork_summary():
     summary = get_dork_summary()
     assert "payment_gateways" in summary
     assert summary["payment_gateways"]["tech_count"] > 0
+    assert summary["payment_gateways"]["dork_count"] > 0
 
 
 @pytest.mark.asyncio
-async def test_generate_dorks_for_tech():
-    """Test LLM dork generation (mocked)."""
-    mock_response = {
-        "response": json.dumps({
-            "dorks": [
-                {"pattern": '"newtech" OR "powered by newtech"', "engine": "google"}
-            ]
-        })
-    }
-    with patch("httpx.AsyncClient.post", return_value=mock_response):
+async def test_generate_dorks_for_tech_llm_fallback():
+    """LLM helper falls back gracefully when Ollama is unavailable."""
+    with patch("src.dorkscout.dorks.httpx.AsyncClient") as mock_client:
+        mock_client.return_value.__aenter__.return_value.post.side_effect = Exception(
+            "Ollama unavailable"
+        )
         patterns = await generate_dorks_for_tech(
-            tech_name="NewTech", category="platforms", num_dorks=1
+            tech_name="AcmePay", category="payment_gateways", num_dorks=2
         )
-        assert len(patterns) == 1
-        assert isinstance(patterns[0], DorkPattern)
+        assert len(patterns) == 2
+        assert all(isinstance(p, dict) for p in patterns)
+        assert any("AcmePay" in str(p.get("pattern", "")) for p in patterns)
 
 
-def test_build_query_with_term():
-    """build_query should quote the term and combine with pattern."""
-    pattern = DorkPattern(
-        pattern='"powered by shopify"',
-        engine="google",
-        tech="Shopify",
-        category="platforms"
-    )
-    query = build_query(pattern, "coffee shop")
-    assert '"coffee shop"' in query
-    assert "powered by shopify" in query.lower()
+def test_config_helpers_immutable():
+    """get_alert_config and keyword lists return copies (no mutation)."""
+    alerts1 = get_alert_config()
+    alerts2 = get_alert_config()
+    assert alerts1 is not alerts2
+    alerts1["smtp"]["host"] = "mutated"
+    assert get_alert_config()["smtp"]["host"] != "mutated"
 
+    brands = get_big_brand_keywords()
+    brands.append("newbrand")
+    assert "newbrand" not in get_big_brand_keywords()
 
-def test_build_query_preserves_operators():
-    """Advanced operators should be preserved when appending term."""
-    pattern = DorkPattern(
-        pattern='filetype:pdf intitle:"report"',
-        engine="google",
-        tech="documents",
-        category="documents"
-    )
-    query = build_query(pattern, "financial")
-    assert "filetype:pdf" in query
-    assert "intitle:" in query
-    assert '"financial"' in query
-
-
-def test_custom_dorks_json_merge(tmp_path):
-    """Custom dorks.json should be deep-merged into defaults."""
-    custom = {
-        "payment_gateways": {
-            "Stripe": [{"pattern": "custom-stripe-dork", "engine": "google"}]
-        },
-        "tech_to_category": {"NewTech": "platforms"}
-    }
-    custom_file = tmp_path / "dorks.json"
-    custom_file.write_text(json.dumps(custom))
-    with patch.object(settings, "dorks_json_path", custom_file):
-        merged = load_dorks()
-        assert any(
-            p["pattern"] == "custom-stripe-dork"
-            for p in merged["payment_gateways"]["Stripe"]
-        )
-        assert "NewTech" in merged["tech_to_category"]
+    ollama = get_ollama_config()
+    assert ollama["url"] == settings.OLLAMA_URL
