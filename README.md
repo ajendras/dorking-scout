@@ -205,7 +205,7 @@ Stop with `docker compose down`; data survives. Scale or run behind a reverse pr
 
 ### From source
 
-Requires Python 3.9+ and no external services.
+Requires Python 3.10+ and no external services.
 
 ```bash
 git clone https://github.com/ajendras/dorking-scout.git

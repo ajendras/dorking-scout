@@ -31,6 +31,7 @@ class Settings(BaseSettings):
     NOISE_DOMAINS_PATH: Path = Path("config/noise_domains.txt")
     OLLAMA_URL: str = "http://127.0.0.1:11434"
     OLLAMA_MODEL: str = "llama3.2"
+    TELEGRAM_BOT_TOKEN: Optional[str] = None
     SEARCH_ENGINES: List[str] = Field(
         default_factory=lambda: ["google", "bing", "duckduckgo", "baidu", "yandex"]
     )
