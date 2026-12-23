@@ -26,6 +26,7 @@ dependencies = [
     "tqdm>=4.66.0",
     "questionary>=2.0.0",
     "typer>=0.9.0",
+    "mypy>=1.13.0",
 ]
 
 [project.scripts]
@@ -44,3 +45,30 @@ branch = true
 
 [tool.coverage.report]
 fail_under = 80
+
+[tool.mypy]
+python_version = "3.9"
+strict = true
+ignore_missing_imports = true
+show_error_codes = true
+warn_unused_ignores = false
+
+# Baseline overrides — these modules contain dynamic code, CLI entrypoints,
+# or third-party integrations that still need incremental typing improvements.
+# Remove a module from this list only after it passes strict mypy cleanly.
+[[tool.mypy.overrides]]
+module = [
+    "src.dorkscout.main",
+    "src.dorkscout.web",
+    "src.dorkscout.scheduler",
+    "src.dorkscout.search",
+    "src.dorkscout.detector",
+    "src.dorkscout.store",
+    "src.dorkscout.api",
+    "src.dorkscout.dorks",
+]
+ignore_errors = true
+
+[[tool.mypy.overrides]]
+module = "tests.*"
+ignore_errors = true

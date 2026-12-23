@@ -1,0 +1,31 @@
+# Mypy baseline ignore file
+#
+# This file documents the current typing status of the codebase.
+# It is referenced by the [[tool.mypy.overrides]] sections in pyproject.toml.
+# Modules listed here are allowed to fail strict checks so that mypy can be
+# introduced without blocking existing functionality.
+#
+# As each module is brought up to full compliance with strict mypy rules,
+# remove its entry from the overrides in pyproject.toml and update this file.
+#
+# Current baseline (ignored modules):
+#   * src/dorkscout/main.py          (CLI + FastAPI factory, typer integration)
+#   * src/dorkscout/web.py           (HTMX/Jinja2 UI routes)
+#   * src/dorkscout/scheduler.py     (APScheduler dynamic job handling)
+#   * src/dorkscout/search.py        (async httpx + BeautifulSoup parsing)
+#   * src/dorkscout/detector.py      (regex-heavy tech detection)
+#   * src/dorkscout/store.py         (dynamic SQLAlchemy-style SQLite)
+#   * src/dorkscout/api.py           (placeholder generate_dorks + Any usage)
+#   * src/dorkscout/dorks.py         (LLM/Ollama JSON handling)
+#   * tests/*                        (test helpers often intentionally untyped)
+#
+# Next steps:
+#   1. Pick one module from the list above.
+#   2. Add missing type annotations, import stubs, or # type: ignore[code]
+#      comments with error codes.
+#   3. Remove the module from the mypy overrides in pyproject.toml.
+#   4. Update this baseline file.
+#   5. Verify with: mypy src tests
+#
+# This approach gives us immediate CI protection for new code while we
+# incrementally improve the existing codebase.

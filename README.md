@@ -767,7 +767,7 @@ End-to-end tests for the full bulk CLI pipeline (argument parsing, dry-run simul
 - [x] Add memoization with lru_cache to load_dorks/get_dorks helpers and update performance section in README
 - [x] Add `dork-scout schedules` CLI subcommand for listing/creating/deleting jobs with JSON output option
 - [x] Introduce dedicated Pydantic models for all /api/search and /api/schedules payloads replacing raw dicts
-- [ ] Add mypy to CI workflow (pyproject.toml + .github) with strict settings and baseline ignore file
+- [x] Add mypy to CI workflow (pyproject.toml + .github) with strict settings and baseline ignore file
 - [ ] Write new docs/notifications.md covering SMTP, webhook, Slack/Discord/Telegram setup and troubleshooting
 - [ ] Reuse single AsyncClient with limits in SearchClient for connection pooling and reduced overhead
 - [ ] Implement `dork-scout prune --older-than DAYS` CLI command + store method to purge old history/metadata
