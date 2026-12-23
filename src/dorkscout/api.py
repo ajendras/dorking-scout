@@ -191,7 +191,7 @@ async def generate_dorks(
     store: DiscoveryStore = Depends(get_store),
 ):
     """Generate new dorks via local LLM (Ollama)."""
-    # implementation omitted for brevity - not part of this task
+    # implementation omitted for brevity - not part of this commit
     raise HTTPException(status_code=501, detail="Not implemented in this commit")
 
 
@@ -264,8 +264,8 @@ async def create_schedule(
 
 @router.put("/schedules/{job_id}", response_model=ScheduledJob)
 async def update_schedule(
-    job_id: str = Path(..., description="UUID of the schedule"),
     update_in: ScheduleUpdate,
+    job_id: str = Path(..., description="UUID of the schedule"),
     scheduler: AlertScheduler = Depends(get_scheduler),
     store: DiscoveryStore = Depends(get_store),
 ) -> ScheduledJob:
