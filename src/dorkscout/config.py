@@ -191,3 +191,16 @@ def get_dorks_json_path() -> Path:
     if config_path.exists():
         return config_path
     return settings.DORKS_JSON_PATH
+
+
+def get_ollama_config() -> Dict[str, str]:
+    """Return Ollama configuration (url and model).
+
+    Restored for backward compatibility with dorks.py (and tests that
+    exercise generate_dorks_for_tech) after the Pydantic Settings
+    migration. Matches the shape expected by the LLM helper.
+    """
+    return {
+        "url": settings.OLLAMA_URL,
+        "model": settings.OLLAMA_MODEL,
+    }
