@@ -332,6 +332,8 @@ The helper calls the local Ollama instance with a carefully crafted prompt, pars
 
 The `AlertScheduler` (started automatically by the FastAPI app) runs persistent monitoring jobs on a configurable interval. Each job executes a curated dork search, identifies **fresh** domains (never seen before in the SQLite store), enriches them with metadata, records them, and fires an alert.
 
+For detailed configuration, platform-specific setup steps (Slack incoming webhooks, Discord channel webhooks, Gmail App Passwords, Telegram BotFather workflow) and extensive troubleshooting see [docs/notifications.md](docs/notifications.md).
+
 **Add a job via the API**
 
 ```bash
@@ -676,6 +678,7 @@ The codebase separates concerns cleanly: `dorks.py` and `config.py` manage the c
 ├── docs/
 │   ├── api-examples.md            # Ready-to-run curl snippets for every /api endpoint
 │   ├── contributing-tech-signatures.md  # Guide for adding new TECH_SIGNATURES + regex testing tips
+│   ├── notifications.md           # SMTP, webhook, Slack/Discord/Telegram setup & troubleshooting
 │   ├── demo.svg
 │   └── index.html
 ├── extension/                     # Companion cross-browser extension (Manifest V3, Firefox-ready)
@@ -768,7 +771,7 @@ End-to-end tests for the full bulk CLI pipeline (argument parsing, dry-run simul
 - [x] Add `dork-scout schedules` CLI subcommand for listing/creating/deleting jobs with JSON output option
 - [x] Introduce dedicated Pydantic models for all /api/search and /api/schedules payloads replacing raw dicts
 - [x] Add mypy to CI workflow (pyproject.toml + .github) with strict settings and baseline ignore file
-- [ ] Write new docs/notifications.md covering SMTP, webhook, Slack/Discord/Telegram setup and troubleshooting
+- [x] Write new docs/notifications.md covering SMTP, webhook, Slack/Discord/Telegram setup and troubleshooting
 - [ ] Reuse single AsyncClient with limits in SearchClient for connection pooling and reduced overhead
 - [ ] Implement `dork-scout prune --older-than DAYS` CLI command + store method to purge old history/metadata
 - [ ] Add configurable slowapi rate-limit middleware to FastAPI router protecting /api/search and /api/export
