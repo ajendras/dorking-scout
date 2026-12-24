@@ -178,3 +178,16 @@ SEARCH_ENGINES = settings.SEARCH_ENGINES
 DB_PATH = settings.DB_PATH
 OLLAMA_URL = settings.OLLAMA_URL
 OLLAMA_MODEL = settings.OLLAMA_MODEL
+
+
+def get_dorks_json_path() -> Path:
+    """Return the path to the optional custom dorks.json.
+
+    Checks for config/dorks.json (used by Docker volume) before falling
+    back to settings. This was restored to fix the ImportError in
+    dorks.py and test collection after the Pydantic migration.
+    """
+    config_path = Path("config/dorks.json")
+    if config_path.exists():
+        return config_path
+    return settings.DORKS_JSON_PATH
