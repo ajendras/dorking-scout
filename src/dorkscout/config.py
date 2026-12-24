@@ -204,3 +204,12 @@ def get_ollama_config() -> Dict[str, str]:
         "url": settings.OLLAMA_URL,
         "model": settings.OLLAMA_MODEL,
     }
+
+
+def get_search_engines() -> List[str]:
+    """Return the configured search engines.
+
+    Restored for backward compatibility with dorks.py (which imports
+    it directly at line 15) after the Pydantic Settings migration.
+    """
+    return list(settings.SEARCH_ENGINES)
