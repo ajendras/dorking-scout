@@ -772,7 +772,7 @@ End-to-end tests for the full bulk CLI pipeline (argument parsing, dry-run simul
 - [x] Introduce dedicated Pydantic models for all /api/search and /api/schedules payloads replacing raw dicts
 - [x] Add mypy to CI workflow (pyproject.toml + .github) with strict settings and baseline ignore file
 - [x] Write new docs/notifications.md covering SMTP, webhook, Slack/Discord/Telegram setup and troubleshooting
-- [ ] Reuse single AsyncClient with limits in SearchClient for connection pooling and reduced overhead
+- [x] Reuse single AsyncClient with limits in SearchClient for connection pooling and reduced overhead
 - [ ] Implement `dork-scout prune --older-than DAYS` CLI command + store method to purge old history/metadata
 - [ ] Add configurable slowapi rate-limit middleware to FastAPI router protecting /api/search and /api/export
 - [ ] Add parametrized tests in test_search.py exercising new prune CLI and schedule CRUD from terminal
