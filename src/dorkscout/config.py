@@ -213,3 +213,71 @@ def get_search_engines() -> List[str]:
     it directly at line 15) after the Pydantic Settings migration.
     """
     return list(settings.SEARCH_ENGINES)
+
+
+@lru_cache(maxsize=1)
+def load_dorks() -> Dict[str, Any]:
+    """Load, merge and validate the dork database.
+
+    Loads DEFAULT_DORK_DB then performs a deep merge with any custom
+    dorks.json (new techs/patterns are added, duplicates skipped).
+    Result is cached process-wide (maxsize=1) for performance.
+    Validation is run automatically. This restores the function that
+    dorks.py and tests expect after the Pydantic migration.
+    """
+    db = copy.deepcopy(DEFAULT_DORK_DB)
+    json_path = get_dorks_json_path()
+    if json_path.exists():
+        try:
+            with open(json_path, encoding="utf-8") as f:
+                custom: Dict[str, Any] = json.load(f)
+            for category, techs in custom.items():
+                if category == "tech_to_category":
+                    db.setdefault("tech_to_category", {}).update(techs)
+                    continue
+                if not isinstance(techs, dict):
+                    continue
+                db.setdefault(category, {})
+                for tech, patterns in techs.items():
+                    if not isinstance(patterns, list):
+                        continue
+                    db[category].setdefault(tech, [])
+                    existing = set(db[category][tech])
+                    for pattern in patterns:
+                        if pattern not in existing:
+                            db[category][tech].append(pattern)
+                            existing.add(pattern)
+        except Exception as exc:  # noqa: BLE001
+            print(f"Warning: Could not load custom dorks from {json_path}: {exc}")
+    validate_dork_database(db)
+    return db
+
+
+def validate_dork_database(db: Dict[str, Any]) -> None:
+    """Validate the loaded dork database for consistency.
+
+    Ensures required keys, consistent tech-to-category mapping,
+    non-empty pattern lists and valid string patterns.
+    Raises ValueError on failure. Used by load_dorks() and tests.
+    """
+    if "tech_to_category" not in db or not isinstance(
+        db["tech_to_category"], dict
+    ):
+        raise ValueError("Dork database must contain a 'tech_to_category' mapping")
+    tech_to_category = db["tech_to_category"]
+    for category, technologies in db.items():
+        if category == "tech_to_category":
+            continue
+        if not isinstance(technologies, dict):
+            raise ValueError(f"Category {category} must map to a dict of technologies")
+        for tech, patterns in technologies.items():
+            if not isinstance(patterns, list) or len(patterns) < 1:
+                raise ValueError(f"{tech} in {category} must have at least one pattern")
+            for p in patterns:
+                if not isinstance(p, str) or not p.strip():
+                    raise ValueError(f"Invalid pattern for {tech}: {p}")
+    for tech, expected_cat in tech_to_category.items():
+        if expected_cat not in db or tech not in db.get(expected_cat, {}):
+            raise ValueError(
+                f"tech_to_category maps '{tech}' to '{expected_cat}' but no patterns found"
+            )
