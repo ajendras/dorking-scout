@@ -163,6 +163,12 @@ DiscoveryStore now maintains a per-engine query cache (24h TTL) that automatical
 <code>dork-scout prune --older-than 90</code> cleans old search history, query cache (24h TTL) and metadata entries from SQLite while keeping the accumulated unique domains. Supports <code>--json</code> output. Helps manage DB growth for long-term deployments.
 </td>
 </tr>
+<tr>
+<td colspan="3">
+🛡️ <b>Rate-Limited API (new)</b><br>
+Configurable SlowAPI middleware protects <code>/api/search</code> and <code>/api/export</code> (default 20 requests per minute). Adjustable via <code>RATE_LIMIT</code> environment variable (e.g. <code>60/minute</code>, <code>5/second</code>). Prevents abuse while keeping the API usable for local OSINT and automation.
+</td>
+</tr>
 </table>
 
 ## 🗄️ Persistent Storage
@@ -191,6 +197,7 @@ Dork Scout is built for speed and low resource usage:
 * Regex-only tech detection (180+ signatures) that runs in microseconds per page.
 * 7-day in-DB cache for expensive metadata (Wayback Machine CDX and crt.sh lookups).
 * Exponential backoff + jitter on rate limits.
+* **New**: SlowAPI rate limiting on the two heaviest API endpoints (`/api/search`, `/api/export`) with in-memory sliding-window counters (no extra DB load).
 
 These changes keep the HTMX UI snappy, allow dozens of scheduled jobs to run concurrently without thrashing, and make `dork-scout bulk` with 50+ terms complete in seconds rather than minutes.
 
@@ -568,6 +575,8 @@ curl -X POST http://127.0.0.1:8000/api/search \
 
 Returns a JSON payload with `results`, `total`, `queries_used` and rich `DiscoveryResult` entries (including the new enrichment fields and `relevance_score`).
 
+The endpoint is protected by configurable SlowAPI rate limiting (default 20 requests per minute). Exceeding the limit returns HTTP 429 with a helpful JSON message. Adjust via the `RATE_LIMIT` environment variable (e.g. `export RATE_LIMIT="60/minute"`).
+
 ### Generating dorks via API (new)
 
 ```bash
@@ -612,7 +621,7 @@ resp = httpx.get(
 with open("stripe_gift.csv", "wb") as f:
     f.write(resp.content)
 ```
-The endpoint uses the same `get_dorks()` + `SearchClient` flow but limits detection for speed, applies enrichment on a few results, and streams CSV with semicolon-separated tech lists plus the new metadata columns (including `relevance_score`).
+The endpoint uses the same `get_dorks()` + `SearchClient` flow but limits detection for speed, applies enrichment on a few results, and streams CSV with semicolon-separated tech lists plus the new metadata columns (including `relevance_score`). It is protected by the same SlowAPI rate limit as the search endpoint.
 
 </details>
 
@@ -646,6 +655,7 @@ Key highlights retained from the previous table:
 - The new per-engine cache lives in `DiscoveryStore` (TTL controlled by internal 24-hour constant; can be tuned via SQLite pruning logic).
 - `get_alert_config()` returns a deep copy of the alert settings (SMTP, webhook, Telegram) for use by the scheduler, API routes or custom scripts. Environment variables are respected at import time.
 - The new `prune` command respects the same `DB_PATH` setting and can be used in Docker volumes or custom DB locations.
+- **New rate-limit configuration**: `RATE_LIMIT` (default `"20/minute"`) controls the SlowAPI window for the protected endpoints. Supports all formats recognized by limits (e.g. `"100/hour"`, `"5/second"`). Set via environment variable (`RATE_LIMIT=60/minute`) or `.env` file. The middleware is always active; the limit can be relaxed for heavy automation use-cases.
 
 **Telegram configuration (new)**
 - `TELEGRAM_BOT_TOKEN`: Bot token from @BotFather (required for `alert_type: "telegram"`)
@@ -660,7 +670,7 @@ flowchart TD
     UI[Browser + HTMX] --> Web[web.py routes<br/>index, analytics, /schedules (CRUD + partials)]
     Web --> API[api.py router<br/>/api/search, /api/export, /api/history, /api/generate_dorks, /api/dorks, /api/schedules, /api/analytics]
     API --> Dorks[dorks.py<br/>get_dorks() • build_query() • generate_dorks_for_tech() • get_category_choices() • get_dork_summary()]
-    Dorks --> Config[config.py<br/>DORK_DB + SEARCH_ENGINES + OLLAMA_CONFIG + ALERT_CONFIG + DB_PATH + BIG_BRAND_KEYWORDS]
+    Dorks --> Config[config.py<br/>DORK_DB + SEARCH_ENGINES + OLLAMA_CONFIG + ALERT_CONFIG + DB_PATH + BIG_BRAND_KEYWORDS + RATE_LIMIT]
     API --> Search[search.py<br/>SearchClient.search_with_rate_limit() (Google/Bing/DDG/Baidu/Yandex) + interactive_discover() + bulk_process()]
     Search --> Parser[parse_results() +<br/>BeautifulSoup]
     Parser --> Detector[detector.py<br/>detect_technologies() + enrich_discovery_results()<br/>+ calculate_relevance_score() using free APIs (Wayback + crt.sh)]
@@ -682,7 +692,7 @@ flowchart TD
     CLI --> Detector
     CLI --> Models
 ```
-The codebase separates concerns cleanly: `dorks.py` and `config.py` manage the curated database, `search.py` handles async multi-engine queries with noise filtering, `detector.py` adds technology fingerprints (now 180+ signatures) plus domain/SSL enrichment from free sources and the new relevance scoring, `store.py` provides persistent history (now including scheduled jobs and tech-distribution aggregation with filters and performance indexes), `scheduler.py` runs background monitoring with APScheduler, and FastAPI routers (`api.py`, `web.py`) serve both the organic UI and JSON endpoints. All heavy lifting runs in background workers so the HTMX interface stays responsive. The new local-LLM helper lives in `dorks.py` and talks directly to Ollama's REST API. The companion browser extension brings the same detection logic to the browser and surfaces curated dorks instantly. Email alerts use the Python standard library; webhooks are sent asynchronously. The new analytics dashboard pulls live aggregates from the store (with new filter support) and renders them with Chart.js. The new CLI bulk subcommand (in `main.py`) reuses `SearchClient`, `bulk_process()` and `write_csv()` from `search.py` for consistent headless CSV output. The new interactive wizard uses `questionary` for guided prompts and calls `interactive_discover()` (also in `search.py`) for a polished terminal experience that mirrors the web/API behaviour. The new `list` command surfaces the catalog via `get_dork_summary()`. The new `/schedules` UI adds dedicated routes and partial HTML responses for a fully functional, live job manager. The new `stats` command reuses `DiscoveryStore.get_total_unique_domains()` and `get_tech_distribution()` for instant offline analytics. The new `schedules` CLI reuses `DiscoveryStore` and `AlertScheduler` for direct terminal-based CRUD with optional JSON output. The new `prune` command exercises the new `prune_old_data()` store method.
+The codebase separates concerns cleanly: `dorks.py` and `config.py` manage the curated database, `search.py` handles async multi-engine queries with noise filtering, `detector.py` adds technology fingerprints (now 180+ signatures) plus domain/SSL enrichment from free sources and the new relevance scoring, `store.py` provides persistent history (now including scheduled jobs and tech-distribution aggregation with filters and performance indexes), `scheduler.py` runs background monitoring with APScheduler, and FastAPI routers (`api.py`, `web.py`) serve both the organic UI and JSON endpoints. All heavy lifting runs in background workers so the HTMX interface stays responsive. The new local-LLM helper lives in `dorks.py` and talks directly to Ollama's REST API. The companion browser extension brings the same detection logic to the browser and surfaces curated dorks instantly. Email alerts use the Python standard library; webhooks are sent asynchronously. The new analytics dashboard pulls live aggregates from the store (with new filter support) and renders them with Chart.js. The new CLI bulk subcommand (in `main.py`) reuses `SearchClient`, `bulk_process()` and `write_csv()` from `search.py` for consistent headless CSV output. The new interactive wizard uses `questionary` for guided prompts and calls `interactive_discover()` (also in `search.py`) for a polished terminal experience that mirrors the web/API behaviour. The new `list` command surfaces the catalog via `get_dork_summary()`. The new `/schedules` UI adds dedicated routes and partial HTML responses for a fully functional, live job manager. The new `stats` command reuses `DiscoveryStore.get_total_unique_domains()` and `get_tech_distribution()` for instant offline analytics. The new `schedules` CLI reuses `DiscoveryStore` and `AlertScheduler` for direct terminal-based CRUD with optional JSON output. The new `prune` command exercises the new `prune_old_data()` store method. The SlowAPI limiter is instantiated once in `config.py` (cached), the exception handler and security middlewares are registered in `main.py:create_app()`, and the two protected endpoints receive the `@limiter.limit()` decorator in `api.py`.
 
 ## 📁 Project structure
 
@@ -739,7 +749,7 @@ Coverage is enforced at >=80% (branch coverage) by the CI workflow; an HTML repo
 
 The suite (`tests/test_dorks.py`, `tests/test_search.py` and `tests/test_scheduler.py`) covers `load_dorks()`, category/tech filtering, `build_query()` term handling (including automatic quoting and preservation of advanced operators), `parse_results()` with mocked Google/Bing/Baidu/Yandex HTML, noise-domain removal, `detect_technologies()` signature matching (now exercised against the expanded 180+ signature set), the new `enrich_metadata()` / `enrich_discovery_results()` (with mocked HTTP responses), error cases, Pydantic validation and the new `DiscoveryStore` (in-memory mode, record_search, history and unique domains). New tests for `generate_dorks_for_tech()` (with mocked Ollama responses and fallback path) have been added as well as `test_get_dorks_for_documents()` and `test_build_query_with_advanced_operators()`. Store tests now exercise the scheduled_jobs table, add/delete and freshness queries. The analytics test (`test_tech_distribution()`) exercises `get_tech_distribution()` with multi-tech domains. New tests cover `bulk_process()`, `is_noise_domain()`, CSV writing and mocked multi-term execution. **New tests added for `calculate_relevance_score()`** verifying high scores for independent domains and low scores for big-brand domains. **New test added for date-range + tech filters on analytics queries.** The new `tests/test_scheduler.py` adds comprehensive integration tests for the `AlertScheduler` including job scheduling/persistence, fresh domain identification using the store, alert payload construction and delivery for webhook and email, cooldown enforcement, and explicit validation of the `AlertPayload` structure including all enriched `DiscoveryResult` fields. A new test verifies that the performance indexes on `domain` and `last_seen` are created. All CI tests now pass. The new schedules UI is exercised via integration tests that verify partial HTML responses contain expected job rows and that HTMX attributes are present. New tests validate the per-engine cache (hit/miss, TTL expiry, automatic cleanup of stale entries). The new `get_category_choices()` and `get_tech_choices_for_category()` helpers are covered in `test_dorks.py`.
 
-End-to-end tests for the full bulk CLI pipeline (argument parsing, dry-run simulation with zero network I/O, multi-term handling via file or flags, deduplication, tech detection, enrichment, relevance scoring, and CSV output verification with all metadata columns) have been added to `test_search.py`. The new `stats` subcommand is covered with tests for both human-readable output and `--json` mode (using mocked `DiscoveryStore`). Parametrized tests in `test_search.py` now cover all three webhook alert formatters (Slack, Discord, Microsoft Teams), verifying correct payload structure, embedded relevance scores, domain lists, and platform-specific fields for each. New tests cover the `schedules` CLI (list/create/delete with and without `--json` using `CliRunner` and mocked store/scheduler). The new `prune` command and `prune_old_data()` store method are exercised with in-memory SQLite instances, verifying correct deletion counts per table, cutoff date handling, preservation of the domains table and JSON output mode.
+End-to-end tests for the full bulk CLI pipeline (argument parsing, dry-run simulation with zero network I/O, multi-term handling via file or flags, deduplication, tech detection, enrichment, relevance scoring, and CSV output verification with all metadata columns) have been added to `test_search.py`. The new `stats` subcommand is covered with tests for both human-readable output and `--json` mode (using mocked `DiscoveryStore`). Parametrized tests in `test_search.py` now cover all three webhook alert formatters (Slack, Discord, Microsoft Teams), verifying correct payload structure, embedded relevance scores, domain lists, and platform-specific fields for each. New tests cover the `schedules` CLI (list/create/delete with and without `--json` using `CliRunner` and mocked store/scheduler). The new `prune` command and `prune_old_data()` store method are exercised with in-memory SQLite instances, verifying correct deletion counts per table, cutoff date handling, preservation of the domains table and JSON output mode. **New test added exercising the SlowAPI rate limiter on `/api/search` and `/api/export` (uses TestClient + overridden limit to assert 429 responses after threshold).**
 
 ## 📍 Roadmap
 <!-- roadmap:start -->
@@ -794,7 +804,7 @@ End-to-end tests for the full bulk CLI pipeline (argument parsing, dry-run simul
 - [x] Write new docs/notifications.md covering SMTP, webhook, Slack/Discord/Telegram setup and troubleshooting
 - [x] Reuse single AsyncClient with limits in SearchClient for connection pooling and reduced overhead
 - [x] Implement `dork-scout prune --older-than DAYS` CLI command + store method to purge old history/metadata
-- [ ] Add configurable slowapi rate-limit middleware to FastAPI router protecting /api/search and /api/export
+- [x] Add configurable slowapi rate-limit middleware to FastAPI router protecting /api/search and /api/export
 - [ ] Add parametrized tests in test_search.py exercising new prune CLI and schedule CRUD from terminal
 
 > 🤖 This roadmap is worked through continuously — ideas and PRs welcome!

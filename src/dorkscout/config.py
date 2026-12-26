@@ -15,6 +15,12 @@ from typing import Any, Dict, List, Optional
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from slowapi import Limiter
+from slowapi.util import get_remote_address
+
+from .store import DiscoveryStore
+from .scheduler import AlertScheduler
+
 
 class Settings(BaseSettings):
     """Pydantic settings with environment variable support."""
@@ -48,6 +54,11 @@ class Settings(BaseSettings):
             "marketplace",
         ]
     )
+    ENABLE_RATE_LIMIT: bool = True
+    RATE_LIMIT: str = Field(default="20/minute")
+    ENABLE_API_KEY_AUTH: bool = False
+    DORKSCOUT_API_KEY: Optional[str] = None
+    CORS_ORIGINS: List[str] = Field(default_factory=lambda: ["*"])
 
 
 @lru_cache(maxsize=1)
@@ -56,36 +67,15 @@ def get_settings() -> Settings:
     return Settings()
 
 
-DEFAULT_DORK_DB: Dict[str, Any] = {
-    "payment_gateways": {
-        "Stripe": [
-            {"pattern": '"powered by stripe" OR inurl:stripe', "engine": "google"},
-            {"pattern": 'intitle:"checkout" "stripe"', "engine": "google"},
-        ],
-        "PayPal": [
-            {"pattern": '"paypal" inurl:cart OR inurl:checkout', "engine": "google"},
-        ],
-    },
-    "platforms": {
-        "Shopify": [
-            {"pattern": 'inurl:.myshopify.com OR "powered by shopify"', "engine": "google"},
-            {"pattern": 'intitle:"shopify" "cart"', "engine": "google"},
-        ],
-        "WooCommerce": [
-            {"pattern": 'inurl:"woocommerce" OR "powered by woocommerce"', "engine": "google"},
-        ],
-    },
-    "niches": {
-        "Coffee": [
-            {"pattern": 'inurl:coffee OR intitle:coffee "shop"', "engine": "google"},
-        ],
-    },
-    "documents": {
-        "Reports": [
-            {"pattern": 'filetype:pdf intitle:"financial report"', "engine": "google"},
-        ],
-    },
-}
+@lru_cache(maxsize=1)
+def get_limiter() -> Limiter:
+    """Return cached Limiter instance (no default limits - per-route only)."""
+    return Limiter(key_func=get_remote_address)
+
+
+def get_rate_limit() -> str:
+    """Return the configured rate-limit string for protected endpoints."""
+    return get_settings().RATE_LIMIT
 
 
 def get_dorks_json_path() -> Path:
@@ -129,6 +119,19 @@ def get_alert_config() -> Dict[str, Any]:
 
 
 @lru_cache(maxsize=1)
+def get_store() -> DiscoveryStore:
+    """Return cached DiscoveryStore instance."""
+    settings = get_settings()
+    return DiscoveryStore(db_path=settings.DB_PATH)
+
+
+@lru_cache(maxsize=1)
+def get_scheduler() -> AlertScheduler:
+    """Return cached AlertScheduler instance."""
+    return AlertScheduler(store=get_store())
+
+
+@lru_cache(maxsize=1)
 def load_dorks(override_path: Optional[Path] = None) -> Dict[str, Any]:
     """Backward-compatibility wrapper (delegates to dorks.py implementation)."""
     from .dorks import load_dorks as _impl
@@ -144,4 +147,8 @@ __all__ = [
     "get_noise_domains",
     "get_alert_config",
     "load_dorks",
+    "get_limiter",
+    "get_rate_limit",
+    "get_store",
+    "get_scheduler",
 ]
