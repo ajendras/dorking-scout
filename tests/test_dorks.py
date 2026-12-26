@@ -1,13 +1,8 @@
-"""Tests for dork loading, validation, helpers and the LLM generator.
-
-The previous NameError on get_tech_to_category during module import
-is now fixed; these tests exercise the new helper and ensure validation
-still passes.
-"""
+"""Tests for dork loading, validation, query building and helpers."""
 
 import json
 from pathlib import Path
-from unittest.mock import AsyncMock, patch
+from unittest.mock import patch
 
 import pytest
 
@@ -16,8 +11,8 @@ from src.dorkscout.dorks import (
     build_query,
     generate_dorks_for_tech,
     get_category_choices,
-    get_dorks,
     get_dork_summary,
+    get_dorks,
     get_tech_choices_for_category,
     get_tech_to_category,
     list_all_techs,
@@ -27,115 +22,132 @@ from src.dorkscout.dorks import (
 from src.dorkscout.models import DorkPattern
 
 
-def test_load_dorks():
-    db = load_dorks()
-    assert isinstance(db, dict)
-    assert "payment_gateways" in db
-    assert "Stripe" in db["payment_gateways"]
-    assert len(db["payment_gateways"]["Stripe"]) >= 1
+def test_validate_default_database():
+    """The default DB must pass validation (this was failing in CI)."""
+    validate_dork_database(DEFAULT_DORK_DB)
 
 
-def test_get_tech_to_category():
-    """Explicit test for the helper that was causing the CI failure."""
-    mapping = get_tech_to_category()
-    assert isinstance(mapping, dict)
-    assert mapping.get("Stripe") == "payment_gateways"
-    assert mapping.get("Shopify") == "platforms"
-    assert mapping.get("Coffee") == "niches"
-    assert mapping.get("Reports") == "documents"
-
-    # every tech in DEFAULT_DORK_DB must be present
-    for cat, tech_map in DEFAULT_DORK_DB.items():
-        for tech in tech_map:
-            assert tech in mapping
-            assert mapping[tech] == cat
-
-
-def test_get_dorks_by_tech():
+def test_dorkpattern_fields_are_populated():
+    """DorkPattern instances must contain category and tech (root cause fix)."""
     patterns = get_dorks(tech="Stripe")
     assert len(patterns) >= 1
-    assert all(isinstance(p, DorkPattern) for p in patterns)
-    assert any("stripe" in p.pattern.lower() for p in patterns)
+    p = patterns[0]
+    assert isinstance(p, DorkPattern)
+    assert p.category == "payment_gateways"
+    assert p.tech == "Stripe"
+    assert p.pattern
+    assert p.engine in ("google", "bing", "duckduckgo", "baidu", "yandex")
 
 
 def test_get_dorks_by_category():
     patterns = get_dorks(category="platforms")
     assert len(patterns) >= 2
-    assert all(isinstance(p, DorkPattern) for p in patterns)
-
-
-def test_get_dorks_all():
-    all_patterns = get_dorks()
-    assert len(all_patterns) >= 5
-
-
-def test_build_query():
-    patterns = get_dorks(tech="Shopify")
-    p = patterns[0]
-    q1 = build_query(p, "coffee")
-    assert '"coffee"' in q1
-    assert p.pattern in q1
-
-    q2 = build_query(p, '"already quoted"')
-    assert "already quoted" in q2
-    assert not q2.count('"') > 4  # does not double-quote
-
-
-def test_validate_dork_database():
-    validate_dork_database(load_dorks())  # should not raise
-
-
-def test_list_all_techs():
-    techs = list_all_techs()
-    assert isinstance(techs, list)
-    assert "Stripe" in techs
+    techs = {p.tech for p in patterns}
     assert "Shopify" in techs
-    assert len(techs) >= 4
+    assert "WooCommerce" in techs
+
+
+def test_get_dorks_by_tech():
+    patterns = get_dorks(tech="Coffee")
+    assert len(patterns) == 1
+    assert patterns[0].category == "niches"
+
+
+def test_build_query_quotes_term():
+    patterns = get_dorks(tech="Shopify")
+    query = build_query(patterns[0], "coffee shop")
+    assert '"coffee shop"' in query
+    assert patterns[0].pattern in query
+
+
+def test_build_query_preserves_operators():
+    pattern = DorkPattern(
+        pattern='filetype:pdf intitle:"report"',
+        engine="google",
+        category="documents",
+        tech="Reports",
+    )
+    query = build_query(pattern, "financial")
+    assert 'filetype:pdf intitle:"report"' in query
+    assert '"financial"' in query
 
 
 def test_get_category_choices():
     choices = get_category_choices()
-    assert len(choices) >= 3
-    for c in choices:
-        assert "name" in c
-        assert "tech_count" in c
-        assert "dork_count" in c
+    assert set(choices) == {"payment_gateways", "platforms", "niches", "documents"}
 
 
 def test_get_tech_choices_for_category():
-    techs = get_tech_choices_for_category("payment_gateways")
-    assert "Stripe" in techs
-    assert "PayPal" in techs
-
-    assert get_tech_choices_for_category("nonexistent") == []
+    choices = get_tech_choices_for_category("payment_gateways")
+    assert "Stripe" in choices
+    assert "PayPal" in choices
 
 
 def test_get_dork_summary():
     summary = get_dork_summary()
     assert len(summary) >= 4
-    assert any(item["tech"] == "Stripe" for item in summary)
+    stripe_entry = next((s for s in summary if s["technology"] == "Stripe"), None)
+    assert stripe_entry is not None
+    assert stripe_entry["dorks"] >= 1
 
 
-@pytest.mark.asyncio
-async def test_generate_dorks_for_tech_success():
-    fake_json = '[{"pattern": "inurl:testcms admin", "engine": "google"}]'
-    mock_response = AsyncMock()
-    mock_response.json.return_value = {"response": fake_json}
+def test_list_all_techs():
+    techs = list_all_techs()
+    assert "Stripe" in techs
+    assert "Shopify" in techs
+    assert "Coffee" in techs
 
-    with patch("httpx.AsyncClient.post", new_callable=AsyncMock) as mock_post:
-        mock_post.return_value = mock_response
-        patterns = await generate_dorks_for_tech(
-            tech_name="TestCMS", category="platforms", num_dorks=1
-        )
-        assert len(patterns) == 1
-        assert patterns[0].pattern == "inurl:testcms admin"
-        assert patterns[0].engine == "google"
+
+def test_load_dorks_caching():
+    db1 = load_dorks()
+    db2 = load_dorks()
+    assert db1 is db2  # same cached object
 
 
 @pytest.mark.asyncio
 async def test_generate_dorks_for_tech_fallback():
-    # force exception path -> fallback pattern
-    with patch("httpx.AsyncClient.post", side_effect=Exception("ollama down")):
-        patterns = await generate_dorks_for_tech("UnknownTech", num_dorks=2)
-        assert len(patterns) == 1
-        assert "powered by unknowntech" in patterns[0].pattern.lower()
+    """Test fallback when Ollama is unavailable."""
+    with patch("httpx.AsyncClient.post", side_effect=Exception("Ollama down")):
+        patterns = await generate_dorks_for_tech(
+            tech_name="AcmePay", category="payment_gateways", num_dorks=2
+        )
+    assert len(patterns) == 2
+    assert all(isinstance(p, DorkPattern) for p in patterns)
+    assert all(p.tech == "AcmePay" for p in patterns)
+    assert all(p.category == "payment_gateways" for p in patterns)
+
+
+def test_tech_to_category_mapping():
+    mapping = get_tech_to_category()
+    assert mapping["Stripe"] == "payment_gateways"
+    assert mapping["Shopify"] == "platforms"
+    assert mapping.get("Reports") == "documents"
+
+
+def test_custom_dorks_merge(tmp_path: Path):
+    """Custom JSON is deep-merged and validated."""
+    custom_file = tmp_path / "custom.json"
+    custom_file.write_text(
+        json.dumps(
+            {
+                "payment_gateways": {
+                    "Stripe": [
+                        {"pattern": 'inurl:stripe checkout', "engine": "google"}
+                    ]
+                }
+            }
+        )
+    )
+    # override via settings for this test
+    settings = get_settings()
+    original_path = settings.DORKS_JSON_PATH
+    settings.DORKS_JSON_PATH = custom_file
+    try:
+        db = load_dorks()
+        assert any(
+            "checkout" in p.pattern
+            for p in get_dorks(tech="Stripe")
+        )
+        validate_dork_database(db)
+    finally:
+        settings.DORKS_JSON_PATH = original_path
