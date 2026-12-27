@@ -39,178 +39,169 @@ DEFAULT_DORK_DB: Dict[str, Any] = {
             ],
             "engine": "google",
         },
-        "Braintree": {
-            "dorks": ['"braintree" inurl:checkout OR "powered by braintree"'],
-            "engine": "google",
-        },
     },
     "platforms": {
         "Shopify": {
             "dorks": [
                 '"powered by shopify" OR ".myshopify.com"',
-                'inurl:shopify "cart" OR "checkout"',
+                'inurl:shopify "cart"',
             ],
-            "engine": "google",
-        },
-        "WooCommerce": {
-            "dorks": ['"powered by woocommerce" OR "woocommerce.com"'],
             "engine": "google",
         },
     },
     "niches": {
         "Coffee": {
-            "dorks": ['"coffee" (roast OR beans) (shop OR store) -site:amazon.com'],
+            "dorks": ['coffee (shop OR store) -site:amazon.com -site:etsy.com'],
             "engine": "google",
         },
     },
     "documents": {
         "Financial": {
-            "dorks": ['filetype:pdf (financial OR "balance sheet") intitle:report'],
+            "dorks": ['filetype:pdf ("financial report" OR "balance sheet")'],
             "engine": "google",
         },
+    },
+    "tech_to_category": {
+        "Stripe": "payment_gateways",
+        "PayPal": "payment_gateways",
+        "Shopify": "platforms",
+        "Coffee": "niches",
+        "Financial": "documents",
     },
 }
 
 
+BIG_BRAND_KEYWORDS_DEFAULT: List[str] = [
+    "amazon",
+    "etsy",
+    "ebay",
+    "alibaba",
+    "walmart",
+    "target",
+    "bestbuy",
+    "shopify",
+    "bigcartel",
+    "squarespace",
+    "wix",
+    "wordpress.com",
+    "facebook",
+    "instagram",
+    "tiktok",
+    "youtube",
+    "twitter",
+]
+
+
 class Settings(BaseSettings):
-    """Pydantic settings with environment variable support."""
+    """Pydantic v2 settings (replaces older config dict)."""
 
     model_config = SettingsConfigDict(
         env_file=".env",
-        env_prefix="",
+        env_ignore_empty=True,
         extra="ignore",
     )
 
-    DB_PATH: Path = Field(default=Path("dorkscout.db"), env="DB_PATH")
-    DORKS_JSON_PATH: Path = Field(default=Path("dorks.json"), env="DORKS_JSON_PATH")
+    DB_PATH: Path = Field(
+        default=Path("dorkscout.db"),
+        json_schema_extra={"env": "DB_PATH"},
+    )
+    DORKS_JSON_PATH: Path = Field(
+        default=Path("dorks.json"),
+        json_schema_extra={"env": "DORKS_JSON_PATH"},
+    )
     NOISE_DOMAINS_PATH: Path = Field(
-        default=Path("config/noise_domains.txt"), env="NOISE_DOMAINS_PATH"
+        default=Path("noise_domains.txt"),
+        json_schema_extra={"env": "NOISE_DOMAINS_PATH"},
     )
-    OLLAMA_URL: str = "http://127.0.0.1:11434"
-    OLLAMA_MODEL: str = "llama3.2"
-    TELEGRAM_BOT_TOKEN: Optional[str] = Field(default=None, env="TELEGRAM_BOT_TOKEN")
+    TELEGRAM_BOT_TOKEN: Optional[str] = Field(
+        default=None,
+        json_schema_extra={"env": "TELEGRAM_BOT_TOKEN"},
+    )
     SEARCH_ENGINES: List[str] = Field(
-        default_factory=lambda: ["google", "bing", "duckduckgo", "baidu", "yandex"]
+        default_factory=lambda: ["google", "bing", "duckduckgo", "baidu", "yandex"],
+        json_schema_extra={"env": "SEARCH_ENGINES"},
     )
-    RATE_LIMIT: str = "20/minute"
+    RATE_LIMIT: str = Field(
+        default="20/minute",
+        json_schema_extra={"env": "RATE_LIMIT"},
+    )
+    OLLAMA_URL: str = Field(
+        default="http://localhost:11434",
+        json_schema_extra={"env": "OLLAMA_URL"},
+    )
+    PROXY: Optional[str] = Field(
+        default=None,
+        json_schema_extra={"env": "PROXY"},
+    )
+    ENABLE_API_KEY_AUTH: bool = Field(
+        default=False,
+        json_schema_extra={"env": "ENABLE_API_KEY_AUTH"},
+    )
+    DORKSCOUT_API_KEY: Optional[str] = Field(
+        default=None,
+        json_schema_extra={"env": "DORKSCOUT_API_KEY"},
+    )
     BIG_BRAND_KEYWORDS: List[str] = Field(
-        default_factory=lambda: [
-            "amazon",
-            "etsy",
-            "ebay",
-            "walmart",
-            "shopify",
-            "bigcartel",
-            "wordpress.com",
-            "blogspot",
-            "tumblr",
-            "squarespace",
-        ]
+        default_factory=lambda: BIG_BRAND_KEYWORDS_DEFAULT,
+        json_schema_extra={"env": "BIG_BRAND_KEYWORDS"},
     )
-    ALERT_CONFIG: Dict[str, Any] = Field(default_factory=dict)
-    ENABLE_API_KEY_AUTH: bool = False
-    DORKSCOUT_API_KEY: Optional[str] = None
 
 
-@lru_cache
-def get_settings() -> Settings:
-    """Return cached settings instance."""
-    return Settings()
+settings = Settings()
 
 
-@lru_cache
-def get_db_path() -> Path:
-    """Return path to SQLite database."""
-    return get_settings().DB_PATH
+@lru_cache(maxsize=1)
+def get_search_engines() -> List[str]:
+    """Return the list of search engines from settings.
+
+    This helper was inadvertently dropped during the Pydantic BaseSettings
+    migration; restoring it fixes the import in search.py (and therefore
+    test collection).
+    """
+    return settings.SEARCH_ENGINES
 
 
-@lru_cache
-def get_dorks_json_path() -> Path:
-    """Return path to optional dorks override file."""
-    return get_settings().DORKS_JSON_PATH
+@lru_cache(maxsize=1)
+def get_big_brand_keywords() -> set[str]:
+    """Return set of big-brand keywords used for relevance scoring / noise filtering."""
+    return set(settings.BIG_BRAND_KEYWORDS)
 
 
-@lru_cache
-def get_noise_domains() -> set[str]:
-    """Load noise domains from file (or defaults)."""
-    path = get_settings().NOISE_DOMAINS_PATH
-    noise: set[str] = set()
-    if path.exists():
-        try:
-            with open(path, encoding="utf-8") as f:
-                for line in f:
-                    line = line.strip().lower()
-                    if line and not line.startswith("#"):
-                        noise.add(line)
-        except Exception:
-            pass
-    if not noise:
-        noise = {"amazon.com", "etsy.com", "ebay.com", "shopify.com", "walmart.com"}
-    return noise
+@lru_cache(maxsize=1)
+def get_store() -> "DiscoveryStore":
+    """Return DiscoveryStore singleton (lazy import avoids circular imports)."""
+    from .store import DiscoveryStore
+
+    return DiscoveryStore(db_path=settings.DB_PATH)
 
 
-@lru_cache
-def get_big_brand_keywords() -> List[str]:
-    """Return list of big brand keywords for relevance scoring."""
-    return get_settings().BIG_BRAND_KEYWORDS
+@lru_cache(maxsize=1)
+def get_scheduler() -> "AlertScheduler":
+    """Return AlertScheduler singleton."""
+    from .scheduler import AlertScheduler
+
+    return AlertScheduler()
 
 
 def get_alert_config() -> Dict[str, Any]:
-    """Return deep copy of alert configuration (SMTP, webhook, telegram)."""
-    cfg = get_settings().ALERT_CONFIG or {
+    """Return a deep copy of alert configuration (SMTP, webhook, Telegram)."""
+    config: Dict[str, Any] = {
         "smtp": {
             "host": "smtp.gmail.com",
             "port": 587,
             "user": "",
             "password": "",
-            "from": "dorkscout@example.com",
+            "from_email": "alerts@dorkscout.local",
+            "tls": True,
         },
-        "webhook": {},
-        "telegram": {},
+        "webhook": {"timeout": 10, "headers": {}},
+        "telegram": {"parse_mode": "HTML", "timeout": 10},
     }
-    return copy.deepcopy(cfg)
+    return copy.deepcopy(config)
 
 
-@lru_cache(maxsize=1)
-def get_store() -> DiscoveryStore:  # type: ignore[name-defined]
-    """Return cached DiscoveryStore instance (local import avoids cycle)."""
-    from .store import DiscoveryStore
-
-    return DiscoveryStore(db_path=get_db_path())
-
-
-@lru_cache(maxsize=1)
-def get_scheduler() -> AlertScheduler:  # type: ignore[name-defined]
-    """Return cached AlertScheduler instance (local import avoids cycle)."""
-    from .scheduler import AlertScheduler
-
-    return AlertScheduler(store=get_store())
-
-
-@lru_cache(maxsize=1)
-def get_limiter() -> Limiter:
-    """Return rate limiter configured from settings."""
-    settings = get_settings()
-    return Limiter(
-        key_func=get_remote_address,
-        default_limits=[settings.RATE_LIMIT],
-    )
-
-
-@lru_cache(maxsize=1)
-def load_dorks() -> Dict[str, Any]:
-    """Load built-in dorks and deep-merge optional dorks.json override."""
-    dorks = copy.deepcopy(DEFAULT_DORK_DB)
-    json_path = get_dorks_json_path()
-    if json_path.exists():
-        try:
-            with open(json_path, encoding="utf-8") as f:
-                user_dorks: Dict[str, Any] = json.load(f)
-            for category, tech_dict in user_dorks.items():
-                if category not in dorks:
-                    dorks[category] = {}
-                for tech, data in tech_dict.items():
-                    dorks[category][tech] = data
-        except (OSError, json.JSONDecodeError, TypeError):
-            pass  # fall back to defaults
-    return dorks
+# Global rate limiter (used by main.py and api.py)
+limiter = Limiter(
+    key_func=get_remote_address,
+    default_limits=[settings.RATE_LIMIT],
+)
