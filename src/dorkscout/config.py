@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import copy
 import json
+import os
 from functools import lru_cache
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -39,169 +40,198 @@ DEFAULT_DORK_DB: Dict[str, Any] = {
             ],
             "engine": "google",
         },
+        "Braintree": {
+            "dorks": [
+                '"braintree" "powered by"',
+                'inurl:braintree checkout',
+            ],
+            "engine": "google",
+        },
     },
     "platforms": {
         "Shopify": {
             "dorks": [
-                '"powered by shopify" OR ".myshopify.com"',
-                'inurl:shopify "cart"',
+                'inurl:.myshopify.com',
+                '"powered by shopify"',
+                'site:myshopify.com',
+            ],
+            "engine": "google",
+        },
+        "WooCommerce": {
+            "dorks": [
+                '"woocommerce" "powered by"',
+                'inurl:woocommerce',
             ],
             "engine": "google",
         },
     },
     "niches": {
-        "Coffee": {
-            "dorks": ['coffee (shop OR store) -site:amazon.com -site:etsy.com'],
+        "coffee": {
+            "dorks": [
+                '("coffee shop" OR "coffee store") (buy OR order)',
+            ],
+            "engine": "google",
+        },
+        "books": {
+            "dorks": [
+                'intitle:"rare books" OR "first edition" bookstore',
+            ],
             "engine": "google",
         },
     },
     "documents": {
-        "Financial": {
-            "dorks": ['filetype:pdf ("financial report" OR "balance sheet")'],
+        "reports": {
+            "dorks": [
+                'filetype:pdf ("financial report" OR "annual report")',
+                'intitle:"confidential" filetype:pdf',
+            ],
             "engine": "google",
         },
     },
-    "tech_to_category": {
-        "Stripe": "payment_gateways",
-        "PayPal": "payment_gateways",
-        "Shopify": "platforms",
-        "Coffee": "niches",
-        "Financial": "documents",
+}
+
+TECH_TO_CATEGORY: Dict[str, str] = {
+    "Stripe": "payment_gateways",
+    "PayPal": "payment_gateways",
+    "Braintree": "payment_gateways",
+    "Shopify": "platforms",
+    "WooCommerce": "platforms",
+}
+
+SEARCH_ENGINES: List[str] = ["google", "bing", "duckduckgo", "baidu", "yandex"]
+
+OLLAMA_CONFIG: Dict[str, Any] = {
+    "host": "http://localhost:11434",
+    "model": "llama3.2",
+    "timeout": 45,
+}
+
+ALERT_CONFIG: Dict[str, Any] = {
+    "smtp": {
+        "server": "smtp.example.com",
+        "port": 587,
+        "username": "user@example.com",
+        "password": "",
+        "from_email": "dorkscout@example.com",
+        "use_tls": True,
+    },
+    "webhook": {
+        "timeout": 10.0,
+        "headers": {"Content-Type": "application/json"},
+    },
+    "telegram": {
+        "bot_token": "",
+        "parse_mode": "HTML",
     },
 }
 
-
-BIG_BRAND_KEYWORDS_DEFAULT: List[str] = [
-    "amazon",
-    "etsy",
-    "ebay",
-    "alibaba",
-    "walmart",
-    "target",
-    "bestbuy",
-    "shopify",
-    "bigcartel",
-    "squarespace",
-    "wix",
-    "wordpress.com",
-    "facebook",
-    "instagram",
-    "tiktok",
-    "youtube",
-    "twitter",
+BIG_BRAND_KEYWORDS: List[str] = [
+    "amazon", "etsy", "ebay", "walmart", "target", "aliexpress",
+    "shopify", "bigcartel", "wordpress.com", "blogspot", "tumblr",
+    "facebook.com", "instagram.com", "twitter.com",
 ]
+
+RATE_LIMIT: str = "20/minute"
 
 
 class Settings(BaseSettings):
-    """Pydantic v2 settings (replaces older config dict)."""
+    """Pydantic settings for Dork Scout."""
 
     model_config = SettingsConfigDict(
         env_file=".env",
-        env_ignore_empty=True,
+        env_prefix="",
         extra="ignore",
     )
 
-    DB_PATH: Path = Field(
-        default=Path("dorkscout.db"),
-        json_schema_extra={"env": "DB_PATH"},
+    db_path: Path = Field(default=Path("./dorkscout.db"), alias="DB_PATH")
+    dorks_json_path: Optional[Path] = Field(
+        default=None, alias="DORKS_JSON_PATH"
     )
-    DORKS_JSON_PATH: Path = Field(
-        default=Path("dorks.json"),
-        json_schema_extra={"env": "DORKS_JSON_PATH"},
-    )
-    NOISE_DOMAINS_PATH: Path = Field(
-        default=Path("noise_domains.txt"),
-        json_schema_extra={"env": "NOISE_DOMAINS_PATH"},
-    )
-    TELEGRAM_BOT_TOKEN: Optional[str] = Field(
-        default=None,
-        json_schema_extra={"env": "TELEGRAM_BOT_TOKEN"},
-    )
-    SEARCH_ENGINES: List[str] = Field(
-        default_factory=lambda: ["google", "bing", "duckduckgo", "baidu", "yandex"],
-        json_schema_extra={"env": "SEARCH_ENGINES"},
-    )
-    RATE_LIMIT: str = Field(
-        default="20/minute",
-        json_schema_extra={"env": "RATE_LIMIT"},
-    )
-    OLLAMA_URL: str = Field(
-        default="http://localhost:11434",
-        json_schema_extra={"env": "OLLAMA_URL"},
-    )
-    PROXY: Optional[str] = Field(
-        default=None,
-        json_schema_extra={"env": "PROXY"},
-    )
-    ENABLE_API_KEY_AUTH: bool = Field(
-        default=False,
-        json_schema_extra={"env": "ENABLE_API_KEY_AUTH"},
-    )
-    DORKSCOUT_API_KEY: Optional[str] = Field(
-        default=None,
-        json_schema_extra={"env": "DORKSCOUT_API_KEY"},
-    )
-    BIG_BRAND_KEYWORDS: List[str] = Field(
-        default_factory=lambda: BIG_BRAND_KEYWORDS_DEFAULT,
-        json_schema_extra={"env": "BIG_BRAND_KEYWORDS"},
-    )
-
-
-settings = Settings()
+    rate_limit: str = Field(default=RATE_LIMIT, alias="RATE_LIMIT")
+    ollama_host: str = Field(default=OLLAMA_CONFIG["host"], alias="OLLAMA_HOST")
+    ollama_model: str = Field(default=OLLAMA_CONFIG["model"], alias="OLLAMA_MODEL")
+    alert_smtp: Dict[str, Any] = Field(default_factory=dict)
+    enable_api_key_auth: bool = False
+    dorkscout_api_key: Optional[str] = None
 
 
 @lru_cache(maxsize=1)
-def get_search_engines() -> List[str]:
-    """Return the list of search engines from settings.
+def get_settings() -> Settings:
+    return Settings()
 
-    This helper was inadvertently dropped during the Pydantic BaseSettings
-    migration; restoring it fixes the import in search.py (and therefore
-    test collection).
+
+def get_dorks_json_path() -> Path:
+    """Return path to optional dorks.json (for community extensions).
+
+    Looks for DORKS_JSON_PATH env, then config/dorks.json, then dorks.json.
+    This helper was added to maintain compatibility after the Pydantic
+    migration of config.
     """
-    return settings.SEARCH_ENGINES
+    settings = get_settings()
+    if settings.dorks_json_path is not None:
+        return settings.dorks_json_path
+
+    env_path = os.getenv("DORKS_JSON_PATH")
+    if env_path:
+        return Path(env_path)
+
+    config_path = Path("config") / "dorks.json"
+    root_path = Path("dorks.json")
+    for p in (config_path, root_path):
+        if p.exists():
+            return p
+
+    return config_path
 
 
-@lru_cache(maxsize=1)
-def get_big_brand_keywords() -> set[str]:
-    """Return set of big-brand keywords used for relevance scoring / noise filtering."""
-    return set(settings.BIG_BRAND_KEYWORDS)
+def get_alert_config() -> Dict[str, Any]:
+    """Return alert configuration (deep copied)."""
+    cfg = copy.deepcopy(ALERT_CONFIG)
+    settings = get_settings()
+    if settings.alert_smtp:
+        cfg["smtp"] = settings.alert_smtp
+    return cfg
 
 
 @lru_cache(maxsize=1)
 def get_store() -> "DiscoveryStore":
-    """Return DiscoveryStore singleton (lazy import avoids circular imports)."""
+    """Singleton for the discovery store."""
     from .store import DiscoveryStore
 
-    return DiscoveryStore(db_path=settings.DB_PATH)
+    return DiscoveryStore(db_path=get_settings().db_path)
 
 
 @lru_cache(maxsize=1)
 def get_scheduler() -> "AlertScheduler":
-    """Return AlertScheduler singleton."""
+    """Singleton for the alert scheduler."""
     from .scheduler import AlertScheduler
 
-    return AlertScheduler()
+    store = get_store()
+    scheduler = AlertScheduler(store=store)
+    return scheduler
 
 
-def get_alert_config() -> Dict[str, Any]:
-    """Return a deep copy of alert configuration (SMTP, webhook, Telegram)."""
-    config: Dict[str, Any] = {
-        "smtp": {
-            "host": "smtp.gmail.com",
-            "port": 587,
-            "user": "",
-            "password": "",
-            "from_email": "alerts@dorkscout.local",
-            "tls": True,
-        },
-        "webhook": {"timeout": 10, "headers": {}},
-        "telegram": {"parse_mode": "HTML", "timeout": 10},
-    }
-    return copy.deepcopy(config)
+def get_limiter() -> Limiter:
+    """Return rate limiter instance using configured limit."""
+    settings = get_settings()
+    return Limiter(
+        key_func=get_remote_address,
+        default_limits=[settings.rate_limit],
+    )
 
 
-# Global rate limiter (used by main.py and api.py)
-limiter = Limiter(
-    key_func=get_remote_address,
-    default_limits=[settings.RATE_LIMIT],
-)
+__all__ = [
+    "DEFAULT_DORK_DB",
+    "TECH_TO_CATEGORY",
+    "SEARCH_ENGINES",
+    "OLLAMA_CONFIG",
+    "ALERT_CONFIG",
+    "BIG_BRAND_KEYWORDS",
+    "RATE_LIMIT",
+    "get_dorks_json_path",
+    "get_settings",
+    "get_alert_config",
+    "get_store",
+    "get_scheduler",
+    "get_limiter",
+]
