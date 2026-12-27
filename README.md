@@ -751,6 +751,8 @@ The suite (`tests/test_dorks.py`, `tests/test_search.py` and `tests/test_schedul
 
 End-to-end tests for the full bulk CLI pipeline (argument parsing, dry-run simulation with zero network I/O, multi-term handling via file or flags, deduplication, tech detection, enrichment, relevance scoring, and CSV output verification with all metadata columns) have been added to `test_search.py`. The new `stats` subcommand is covered with tests for both human-readable output and `--json` mode (using mocked `DiscoveryStore`). Parametrized tests in `test_search.py` now cover all three webhook alert formatters (Slack, Discord, Microsoft Teams), verifying correct payload structure, embedded relevance scores, domain lists, and platform-specific fields for each. New tests cover the `schedules` CLI (list/create/delete with and without `--json` using `CliRunner` and mocked store/scheduler). The new `prune` command and `prune_old_data()` store method are exercised with in-memory SQLite instances, verifying correct deletion counts per table, cutoff date handling, preservation of the domains table and JSON output mode. **New test added exercising the SlowAPI rate limiter on `/api/search` and `/api/export` (uses TestClient + overridden limit to assert 429 responses after threshold).**
 
+**New**: parametrized tests in `test_search.py` now comprehensively exercise the prune CLI (different day thresholds, JSON vs human output) and schedules CRUD from terminal (`list`, `create` with multiple alert types, `delete` with/without `--force`). Mocks ensure fast, isolated runs while verifying output, exit codes and store/scheduler interactions.
+
 ## 📍 Roadmap
 <!-- roadmap:start -->
 - [x] **v0.1.0** — first release: Curated Dorks, Multi-Engine, Niche Explorer, API-less Scan
@@ -805,7 +807,7 @@ End-to-end tests for the full bulk CLI pipeline (argument parsing, dry-run simul
 - [x] Reuse single AsyncClient with limits in SearchClient for connection pooling and reduced overhead
 - [x] Implement `dork-scout prune --older-than DAYS` CLI command + store method to purge old history/metadata
 - [x] Add configurable slowapi rate-limit middleware to FastAPI router protecting /api/search and /api/export
-- [ ] Add parametrized tests in test_search.py exercising new prune CLI and schedule CRUD from terminal
+- [x] Add parametrized tests in test_search.py exercising new prune CLI and schedule CRUD from terminal
 
 > 🤖 This roadmap is worked through continuously — ideas and PRs welcome!
 <!-- roadmap:end -->
