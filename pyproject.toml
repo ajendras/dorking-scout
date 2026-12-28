@@ -62,9 +62,7 @@ module = [
     "src.dorkscout.main",
     "src.dorkscout.web",
     "src.dorkscout.scheduler",
-    "src.dorkscout.search",
     "src.dorkscout.detector",
-    "src.dorkscout.store",
     "src.dorkscout.api",
     "src.dorkscout.dorks",
 ]
