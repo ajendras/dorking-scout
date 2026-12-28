@@ -45,113 +45,158 @@ DEFAULT_DORK_DB: Dict[str, Any] = {
         "Shopify": {
             "dorks": [
                 '"powered by shopify" OR ".myshopify.com"',
-                'inurl:shopify "cart"',
+                'inurl:shopify "cart" OR "store"',
+            ],
+            "engine": "google",
+        },
+        "WooCommerce": {
+            "dorks": [
+                '"powered by woocommerce" OR "wc-ajax"',
+                'inurl:woocommerce "checkout"',
             ],
             "engine": "google",
         },
     },
     "niches": {
-        "coffee": {
-            "dorks": ['"coffee" "shopify" OR "woocommerce"'],
+        "Coffee": {
+            "dorks": [
+                'intitle:"coffee" (shop OR store OR roaster) -inurl:(amazon|etsy)',
+            ],
             "engine": "google",
         },
     },
     "documents": {
-        "reports": {
-            "dorks": ['filetype:pdf intitle:"financial report"'],
+        "Financial": {
+            "dorks": [
+                'filetype:pdf ( "financial report" OR "balance sheet" OR invoice )',
+                'intitle:"confidential" filetype:pdf',
+            ],
             "engine": "google",
         },
     },
-    "tech_to_category": {
-        "Stripe": "payment_gateways",
-        "PayPal": "payment_gateways",
-        "Shopify": "platforms",
-    },
 }
 
-
-class Settings(BaseSettings):
-    """Typed settings with environment variable support."""
-
+class DorkScoutSettings(BaseSettings):
     model_config = SettingsConfigDict(
         env_file=".env",
         env_ignore_empty=True,
         extra="ignore",
     )
 
-    db_path: Path = Field(default=Path("dorkscout.db"), alias="DB_PATH")
-    dorks_json_path: Optional[Path] = Field(None, alias="DORKS_JSON_PATH")
+    db_path: str = Field(default="dorkscout.db", alias="DB_PATH")
+    dorks_json_path: str = Field(default="dorks.json", alias="DORKS_JSON_PATH")
+    rate_limit: str = Field(default="20/minute", alias="RATE_LIMIT")
+    ollama_url: str = Field(default="http://localhost:11434", alias="OLLAMA_URL")
+    ollama_model: str = Field(default="llama3.2", alias="OLLAMA_MODEL")
     search_engines: List[str] = Field(
-        default_factory=lambda: ["google", "bing", "duckduckgo"]
+        default=["google", "bing", "duckduckgo", "baidu", "yandex"],
+        alias="SEARCH_ENGINES",
     )
-    rate_limit: str = Field("20/minute", alias="RATE_LIMIT")
-    ollama_base_url: str = Field(
-        "http://localhost:11434", alias="OLLAMA_BASE_URL"
-    )
-    ollama_model: str = Field("llama3.2", alias="OLLAMA_MODEL")
-    ollama_timeout: float = Field(45.0, alias="OLLAMA_TIMEOUT")
     big_brand_keywords: List[str] = Field(
-        default_factory=lambda: [
+        default=[
             "amazon",
             "etsy",
             "ebay",
-            "shopify.com",
             "walmart",
-        ]
+            "target",
+            "aliexpress",
+            "alibaba",
+            "shopify.com",
+            "bigcartel",
+            "squarespace",
+            "weebly",
+            "wix",
+            "tumblr",
+            "blogspot",
+            "wordpress.com",
+            "godaddy",
+            "hostgator",
+            "bluehost",
+        ],
+        alias="BIG_BRAND_KEYWORDS",
+        description="Keywords identifying big brands/marketplaces to penalize in relevance scoring",
     )
-    enable_api_key_auth: bool = Field(False, alias="ENABLE_API_KEY_AUTH")
-    dorkscout_api_key: Optional[str] = Field(None, alias="DORKSCOUT_API_KEY")
-    proxy_url: Optional[str] = Field(None, alias="PROXY_URL")
+    alert_config: Dict[str, Any] = Field(
+        default_factory=lambda: {
+            "smtp": {
+                "host": "smtp.gmail.com",
+                "port": 587,
+                "user": "",
+                "password": "",
+                "from_email": "",
+            },
+            "webhook": {"headers": {}},
+            "telegram": {
+                "bot_token": os.getenv("TELEGRAM_BOT_TOKEN", ""),
+                "parse_mode": "HTML",
+            },
+        },
+        alias="ALERT_CONFIG",
+    )
+    enable_api_key_auth: bool = Field(default=False, alias="ENABLE_API_KEY_AUTH")
+    dorkscout_api_key: str = Field(default="dev-key", alias="DORKSCOUT_API_KEY")
+    proxy_url: Optional[str] = Field(default=None, alias="PROXY_URL")
+
+
+settings = DorkScoutSettings()
+
+limiter = Limiter(key_func=get_remote_address, default_limits=[settings.rate_limit])
 
 
 @lru_cache(maxsize=1)
-def get_settings() -> Settings:
-    """Return cached settings instance."""
-    return Settings()
+def get_big_brand_keywords() -> List[str]:
+    """Return copy of big-brand keywords used for relevance scoring and noise filtering.
+
+    Penalizes marketplaces and large brands so independent sites rank higher.
+    """
+    return settings.big_brand_keywords.copy()
 
 
 @lru_cache(maxsize=1)
-def get_limiter() -> Limiter:
-    """Return SlowAPI limiter (cached)."""
-    return Limiter(key_func=get_remote_address)
+def get_search_engines() -> List[str]:
+    """Return list of supported search engines."""
+    return settings.search_engines.copy()
 
 
-def get_ollama_config() -> Dict[str, Any]:
-    """Return Ollama configuration (backward-compat helper)."""
-    settings = get_settings()
-    return {
-        "base_url": settings.ollama_base_url,
-        "model": settings.ollama_model,
-        "timeout": settings.ollama_timeout,
-    }
+def get_alert_config() -> Dict[str, Any]:
+    """Return a deep copy of alert configuration (SMTP, webhook, telegram)."""
+    return copy.deepcopy(settings.alert_config)
 
 
-def load_dorks_json(path: Optional[Path] = None) -> Dict[str, Any]:
-    """Load and merge optional user dorks.json."""
-    if not path:
-        path = get_settings().dorks_json_path or Path("dorks.json")
-    if not path.exists():
-        return {}
-    with open(path, encoding="utf-8") as f:
-        return json.load(f)
+@lru_cache(maxsize=1)
+def get_store() -> "DiscoveryStore":
+    """Return DiscoveryStore singleton (lazy import avoids circular imports)."""
+    from .store import DiscoveryStore
+    return DiscoveryStore(db_path=settings.db_path)
 
 
-def get_noise_domains() -> set[str]:
-    """Return set of noisy domains to filter."""
-    return {
-        "amazon.com",
-        "etsy.com",
-        "ebay.com",
-        "facebook.com",
-        "twitter.com",
-    }
+@lru_cache(maxsize=1)
+def get_scheduler() -> "AlertScheduler":
+    """Return AlertScheduler singleton (loads persisted jobs from store)."""
+    from .scheduler import AlertScheduler
+    return AlertScheduler(store=get_store())
 
 
-__all__ = [
-    "DEFAULT_DORK_DB",
-    "get_settings",
-    "get_limiter",
-    "get_ollama_config",
-    "load_dorks_json",
-    "get_noise_domains",
-]
+def merge_dorks(base: Dict[str, Any], override: Dict[str, Any]) -> Dict[str, Any]:
+    """Deep-merge custom dorks.json into DEFAULT_DORK_DB."""
+    result = copy.deepcopy(base)
+    for cat, techs in override.items():
+        if cat not in result:
+            result[cat] = {}
+        for tech, data in techs.items():
+            result[cat][tech] = data
+    return result
+
+
+@lru_cache(maxsize=1)
+def load_dorks() -> Dict[str, Any]:
+    """Load built-in dorks and deep-merge any custom dorks.json (if present)."""
+    path = Path(settings.dorks_json_path)
+    if path.exists():
+        try:
+            with open(path, encoding="utf-8") as f:
+                custom = json.load(f)
+            return merge_dorks(DEFAULT_DORK_DB, custom)
+        except Exception:
+            pass  # fall back to defaults on any parse error
+    return DEFAULT_DORK_DB
