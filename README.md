@@ -808,6 +808,14 @@ End-to-end tests for the full bulk CLI pipeline (argument parsing, dry-run simul
 - [x] Implement `dork-scout prune --older-than DAYS` CLI command + store method to purge old history/metadata
 - [x] Add configurable slowapi rate-limit middleware to FastAPI router protecting /api/search and /api/export
 - [x] Add parametrized tests in test_search.py exercising new prune CLI and schedule CRUD from terminal
+- [x] Implement /api/generate_dorks endpoint with Ollama client, structured prompt templates and fallback handling
+- [ ] Add full static type hints to src/dorkscout/search.py + store.py then drop both from mypy overrides
+- [ ] Write parametrized unit tests for build_query, relevance scoring and noise-domain filtering
+- [ ] Add pagination, offset & limit query params to /api/domains endpoint and matching store method
+- [ ] Create docs/architecture.md with data-flow diagrams from dork loading through enrichment to alerts
+- [ ] Add ruff linting + formatting to pyproject.toml, CI workflow and pre-commit config
+- [ ] Enhance /api/health with per-engine cache hit rates, DB query stats and last-prune timestamp
+- [ ] Update README quick-start with docker-compose one-liner and latest CLI wizard screenshots
 
 > 🤖 This roadmap is worked through continuously — ideas and PRs welcome!
 <!-- roadmap:end -->

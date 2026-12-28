@@ -1,90 +1,76 @@
 """Pydantic models for Dork Scout.
 
-Defines request/response shapes, discovery results, scheduled jobs,
-analytics and the DorkPattern used by the validated dork database.
+Defines request/response shapes for the API, CLI and internal objects.
 """
 
-from datetime import datetime
-from typing import Any, Dict, List, Literal, Optional
+from __future__ import annotations
 
-from pydantic import BaseModel, ConfigDict, Field
+from datetime import datetime
+from typing import Any, Dict, List, Optional
+
+from pydantic import BaseModel, Field, field_validator
 
 
 class DorkPattern(BaseModel):
-    """A single validated search dork with contextual metadata."""
+    """A single curated or generated dork pattern."""
 
     pattern: str
-    engine: Literal["google", "bing", "duckduckgo", "baidu", "yandex"] = "google"
-    category: str
-    tech: str
+    engine: str = "google"
+    category: str = "platforms"
+    tech: str = ""
 
-    model_config = ConfigDict(extra="forbid")
+    @field_validator("engine")
+    @classmethod
+    def validate_engine(cls, v: str) -> str:
+        if v not in ("google", "bing", "duckduckgo", "baidu", "yandex"):
+            raise ValueError("Unsupported engine")
+        return v
+
+
+class Category(BaseModel):
+    """Metadata for a dork category."""
+
+    name: str
+    tech_count: int
+    dork_count: int
 
 
 class DiscoveryResult(BaseModel):
-    """Enriched discovery result with tech, metadata and relevance."""
+    """Enriched search result with metadata."""
 
     domain: str
     tech: List[str] = Field(default_factory=list)
     url: Optional[str] = None
-    detected_at: Optional[datetime] = None
+    detected_at: Optional[str] = None
     domain_age_days: Optional[int] = None
     ssl_issuer: Optional[str] = None
     ssl_valid_to: Optional[str] = None
-    relevance_score: int = Field(50, ge=0, le=100)
-    first_seen: Optional[datetime] = None
-    last_seen: Optional[datetime] = None
+    relevance_score: int = 50
     title: Optional[str] = None
 
 
 class SearchRequest(BaseModel):
-    """Validated payload for /api/search."""
+    """Request payload for /api/search."""
 
-    term: str = Field(..., min_length=1)
+    term: str
     category: Optional[str] = None
     tech: Optional[str] = None
     limit: int = Field(20, ge=1, le=100)
-    engines: Optional[List[str]] = Field(
-        default_factory=lambda: ["google", "bing", "duckduckgo"]
-    )
-    min_relevance: int = Field(0, ge=0, le=100)
+    engines: List[str] = Field(default_factory=lambda: ["google", "bing"])
+    min_relevance: int = Field(30, ge=0, le=100)
 
 
 class SearchResponse(BaseModel):
-    """Response shape for search endpoints."""
+    """Response from a search operation."""
 
     results: List[DiscoveryResult]
     total: int
     queries_used: int
-    message: str = "Search completed successfully"
-
-
-class AnalyticsSummary(BaseModel):
-    """Analytics aggregates (used by dashboard and /api/analytics)."""
-
-    total_domains: int
-    tech_distribution: Dict[str, int]
-    top_techs: List[Dict[str, Any]]
-    age_distribution: List[Dict[str, Any]] = Field(default_factory=list)
-    applied_filters: Dict[str, Any]
-
-
-class ScheduledJob(BaseModel):
-    """Persistent representation of an AlertScheduler job."""
-
-    id: str
-    name: str
-    tech: str
-    term: str
-    interval_hours: int = 24
-    alert: Dict[str, Any]
-    is_active: bool = True
-    last_run: Optional[datetime] = None
-    last_alerted: Optional[datetime] = None
+    message: str = "Success"
 
 
 class ScheduleCreate(BaseModel):
-    """Input model for creating a schedule."""
+    """Payload for creating a scheduled job."""
 
     name: str
     tech: str
@@ -94,20 +80,37 @@ class ScheduleCreate(BaseModel):
 
 
 class ScheduleUpdate(BaseModel):
-    """Input model for updating a schedule (partial)."""
+    """Payload for updating a scheduled job."""
 
     name: Optional[str] = None
-    interval_hours: Optional[int] = Field(None, ge=1)
+    interval_hours: Optional[int] = None
     alert: Optional[Dict[str, Any]] = None
     is_active: Optional[bool] = None
 
 
-class AlertConfig(BaseModel):
-    """Alert delivery configuration."""
+class ScheduledJob(BaseModel):
+    """Persistent representation of a monitoring job."""
 
-    alert_type: Literal["email", "webhook", "telegram"]
-    target: str
-    config: Optional[Dict[str, Any]] = None
+    id: str
+    name: str
+    tech: str
+    term: str
+    interval_hours: int
+    alert: Dict[str, Any]
+    is_active: bool = True
+    last_run: Optional[datetime] = None
+    last_alerted: Optional[datetime] = None
+
+
+class AnalyticsSummary(BaseModel):
+    """Analytics aggregates for dashboard."""
+
+    total_domains: int
+    tech_distribution: Dict[str, int]
+    top_techs: List[Dict[str, Any]]
+    age_distribution: List[Dict[str, Any]]
+    applied_filters: Dict[str, Any]
+    timestamp: datetime = Field(default_factory=datetime.utcnow)
 
 
 class HealthResponse(BaseModel):
@@ -117,31 +120,38 @@ class HealthResponse(BaseModel):
     version: str
     db_size_mb: float
     scheduler_running: bool
-    cache_hits: int = 0
-    cache_misses: int = 0
+    cache_hits: int
+    cache_misses: int
 
 
-class StoredDomain(BaseModel):
-    """Domain record persisted in SQLite."""
+class GenerateDorksRequest(BaseModel):
+    """Request for LLM-powered dork generation."""
 
-    domain: str
-    tech: List[str] = Field(default_factory=list)
-    first_seen: datetime
-    last_seen: datetime
-    seen_count: int = 1
-    relevance_score: Optional[int] = None
+    tech: str = Field(..., min_length=2, description="Technology name")
+    category: str = Field("platforms", description="Category to place the tech under")
+    num_dorks: int = Field(5, ge=1, le=10, description="Number of patterns to generate")
+
+
+class GenerateDorksResponse(BaseModel):
+    """Response from dork generation endpoint."""
+
+    tech: str
+    patterns: List[DorkPattern]
+    generated_by: str  # "ollama" or "fallback"
+    message: str
 
 
 __all__ = [
     "DorkPattern",
+    "Category",
     "DiscoveryResult",
     "SearchRequest",
     "SearchResponse",
-    "AnalyticsSummary",
-    "ScheduledJob",
     "ScheduleCreate",
     "ScheduleUpdate",
-    "AlertConfig",
+    "ScheduledJob",
+    "AnalyticsSummary",
     "HealthResponse",
-    "StoredDomain",
+    "GenerateDorksRequest",
+    "GenerateDorksResponse",
 ]

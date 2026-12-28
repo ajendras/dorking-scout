@@ -51,9 +51,11 @@ from fastapi.responses import StreamingResponse
 
 from .config import get_alert_config, get_store, get_scheduler
 from .detector import enrich_discovery_results
-from .dorks import get_dorks, get_dork_summary
+from .dorks import get_dorks, get_dork_summary, generate_dorks_for_tech
 from .models import (
     AnalyticsSummary,
+    GenerateDorksRequest,
+    GenerateDorksResponse,
     HealthResponse,
     ScheduleCreate,
     ScheduleUpdate,
@@ -185,14 +187,34 @@ async def get_domains(
     return {"domains": domains, "count": len(domains)}
 
 
-@router.post("/generate_dorks")
+@router.post("/generate_dorks", response_model=GenerateDorksResponse)
 async def generate_dorks(
-    payload: Dict[str, Any] = Query(...),  # LLM helper still uses simple dict for now
-    store: DiscoveryStore = Depends(get_store),
-):
-    """Generate new dorks via local LLM (Ollama)."""
-    # implementation omitted for brevity - not part of this commit
-    raise HTTPException(status_code=501, detail="Not implemented in this commit")
+    req: GenerateDorksRequest,
+) -> GenerateDorksResponse:
+    """Generate new dorks via local Ollama with structured prompt.
+
+    Falls back to generic keyword patterns if Ollama is unavailable,
+    returns invalid JSON or raises any error. The prompt template
+    requests a strict JSON array so parsing is reliable.
+    """
+    try:
+        patterns = await generate_dorks_for_tech(
+            tech_name=req.tech,
+            category=req.category,
+            num_dorks=req.num_dorks,
+        )
+        # determine source for response metadata
+        generated_by = "ollama"
+        if patterns and any("fallback" in p.pattern.lower() for p in patterns):
+            generated_by = "fallback"
+        return GenerateDorksResponse(
+            tech=req.tech,
+            patterns=patterns,
+            generated_by=generated_by,
+            message=f"Generated {len(patterns)} dork pattern(s)",
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
 
 
 @router.get("/dorks")
