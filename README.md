@@ -751,7 +751,7 @@ The suite (`tests/test_dorks.py`, `tests/test_search.py` and `tests/test_schedul
 
 End-to-end tests for the full bulk CLI pipeline (argument parsing, dry-run simulation with zero network I/O, multi-term handling via file or flags, deduplication, tech detection, enrichment, relevance scoring, and CSV output verification with all metadata columns) have been added to `test_search.py`. The new `stats` subcommand is covered with tests for both human-readable output and `--json` mode (using mocked `DiscoveryStore`). Parametrized tests in `test_search.py` now cover all three webhook alert formatters (Slack, Discord, Microsoft Teams), verifying correct payload structure, embedded relevance scores, domain lists, and platform-specific fields for each. New tests cover the `schedules` CLI (list/create/delete with and without `--json` using `CliRunner` and mocked store/scheduler). The new `prune` command and `prune_old_data()` store method are exercised with in-memory SQLite instances, verifying correct deletion counts per table, cutoff date handling, preservation of the domains table and JSON output mode. **New test added exercising the SlowAPI rate limiter on `/api/search` and `/api/export` (uses TestClient + overridden limit to assert 429 responses after threshold).**
 
-**New**: parametrized tests in `test_search.py` now comprehensively exercise the prune CLI (different day thresholds, JSON vs human output) and schedules CRUD from terminal (`list`, `create` with multiple alert types, `delete` with/without `--force`). Mocks ensure fast, isolated runs while verifying output, exit codes and store/scheduler interactions.
+**New**: parametrized tests in `test_search.py` now comprehensively exercise the prune CLI (different day thresholds, JSON vs human output) and schedules CRUD from terminal (`list`, `create` with multiple alert types, `delete` with/without `--force`). Mocks ensure fast, isolated runs while verifying output, exit codes and store/scheduler interactions. Comprehensive parametrized unit tests were added for `build_query()` (covering term quoting, multi-word phrases, operator preservation and edge cases), `calculate_relevance_score()` (brand penalization, age weighting, independent vs marketplace domains) and `is_noise_domain()` (noise list matching for marketplaces and big brands).
 
 ## 📍 Roadmap
 <!-- roadmap:start -->
@@ -810,7 +810,7 @@ End-to-end tests for the full bulk CLI pipeline (argument parsing, dry-run simul
 - [x] Add parametrized tests in test_search.py exercising new prune CLI and schedule CRUD from terminal
 - [x] Implement /api/generate_dorks endpoint with Ollama client, structured prompt templates and fallback handling
 - [x] Add full static type hints to src/dorkscout/search.py + store.py then drop both from mypy overrides
-- [ ] Write parametrized unit tests for build_query, relevance scoring and noise-domain filtering
+- [x] Write parametrized unit tests for build_query, relevance scoring and noise-domain filtering
 - [ ] Add pagination, offset & limit query params to /api/domains endpoint and matching store method
 - [ ] Create docs/architecture.md with data-flow diagrams from dork loading through enrichment to alerts
 - [ ] Add ruff linting + formatting to pyproject.toml, CI workflow and pre-commit config
