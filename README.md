@@ -811,7 +811,7 @@ End-to-end tests for the full bulk CLI pipeline (argument parsing, dry-run simul
 - [x] Implement /api/generate_dorks endpoint with Ollama client, structured prompt templates and fallback handling
 - [x] Add full static type hints to src/dorkscout/search.py + store.py then drop both from mypy overrides
 - [x] Write parametrized unit tests for build_query, relevance scoring and noise-domain filtering
-- [ ] Add pagination, offset & limit query params to /api/domains endpoint and matching store method
+- [x] Add pagination, offset & limit query params to /api/domains endpoint and matching store method
 - [ ] Create docs/architecture.md with data-flow diagrams from dork loading through enrichment to alerts
 - [ ] Add ruff linting + formatting to pyproject.toml, CI workflow and pre-commit config
 - [ ] Enhance /api/health with per-engine cache hit rates, DB query stats and last-prune timestamp

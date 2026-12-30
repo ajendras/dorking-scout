@@ -8,7 +8,8 @@ Endpoints:
 - GET /api/export — generates CSV or JSON downloads with metadata
 - GET /api/history — returns recent searches and total unique domains
   from the persistent SQLite store
-- GET /api/domains — lists persisted unique domains (optionally filtered)
+- GET /api/domains — lists persisted unique domains with pagination
+  (offset & limit query params) and optional tech/term filtering.
 - POST /api/generate_dorks — uses the local LLM helper to suggest new
   dork patterns for unknown technologies (requires Ollama locally)
 - GET /api/dorks — returns dork patterns for a technology (used by the
@@ -178,13 +179,30 @@ async def get_history(
 
 @router.get("/domains")
 async def get_domains(
-    tech: Optional[str] = Query(None),
-    limit: int = Query(50, ge=1),
+    tech: Optional[str] = Query(None, description="Filter by technology"),
+    term: Optional[str] = Query(None, description="Filter by search term"),
+    limit: int = Query(50, ge=1, le=500, description="Number of results per page"),
+    offset: int = Query(0, ge=0, description="Pagination offset"),
     store: DiscoveryStore = Depends(get_store),
 ):
-    """List persisted unique domains (optionally filtered by tech)."""
-    domains = store.get_domains(tech=tech, limit=limit)
-    return {"domains": domains, "count": len(domains)}
+    """List persisted unique domains with pagination support.
+
+    New: offset and limit query parameters enable pagination.
+    Also supports optional tech and term filters. Response includes
+    pagination metadata (total, has_more) for client-side paging.
+    """
+    domains = store.get_domains(
+        tech=tech, term=term, limit=limit, offset=offset
+    )
+    total = store.get_total_unique_domains(tech=tech, term=term)
+    return {
+        "domains": domains,
+        "count": len(domains),
+        "total": total,
+        "offset": offset,
+        "limit": limit,
+        "has_more": len(domains) == limit,
+    }
 
 
 @router.post("/generate_dorks", response_model=GenerateDorksResponse)
