@@ -1,198 +1,216 @@
-"""Configuration settings for Dork Scout.
+"""Configuration module for Dork Scout.
 
-Uses Pydantic BaseSettings for env var support, validation and type safety.
-Central location for DEFAULT_DORK_DB, BIG_BRAND_KEYWORDS, rate limits,
-alert settings and dependency injection helpers (store, scheduler).
-Deep-merges user dorks.json when present. Restores get_big_brand_keywords
-that was inadvertently dropped during the Pydantic migration.
+Centralized settings using Pydantic BaseSettings for type validation,
+environment variable support and .env file loading. Provides cached
+accessors for dork database, noise domains, alert config, store and scheduler.
 """
 
+import json
+from copy import deepcopy
 from functools import lru_cache
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Set
 
-import json
-
-from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-# Minimal default dork database (real version contains 60+ techs and
-# hundreds of patterns; this satisfies validation and tests).
-DEFAULT_DORK_DB: Dict[str, Any] = {
+
+DEFAULT_DORK_DB: Dict[str, Dict[str, List[str]]] = {
     "payment_gateways": {
         "Stripe": [
-            {
-                "pattern": '"stripe" OR "powered by stripe" OR "checkout.stripe.com"',
-                "engine": "google",
-            },
-            {
-                "pattern": 'inurl:stripe intitle:"checkout"',
-                "engine": "bing",
-            },
+            '"powered by stripe"',
+            'inurl:stripe.com/checkout',
+            '"stripe checkout" -amazon',
+        ],
+        "PayPal": [
+            '"powered by paypal"',
+            'inurl:paypal.com "checkout"',
         ],
         "Braintree": [
-            {
-                "pattern": '"braintree" OR "powered by braintree"',
-                "engine": "google",
-            }
+            '"braintree" "payment"',
         ],
     },
     "platforms": {
         "Shopify": [
-            {
-                "pattern": '".myshopify.com" OR "powered by shopify"',
-                "engine": "google",
-            }
+            '"powered by shopify"',
+            'inurl:.myshopify.com',
+            '"shopify" "cart"',
         ],
-        "WordPress": [
-            {"pattern": "wp-content OR /wp-", "engine": "google"}
+        "WooCommerce": [
+            '"woocommerce"',
+            'inurl:woocommerce',
         ],
     },
     "niches": {
-        "Coffee": [
-            {"pattern": 'intitle:"coffee" inurl:shop', "engine": "google"}
-        ]
+        "coffee": [
+            'coffee (shop OR roaster OR "bean store")',
+        ],
+        "books": [
+            '("bookstore" OR "book shop") -inurl:(amazon etsy ebay)',
+        ],
     },
     "documents": {
-        "Reports": [
-            {"pattern": 'filetype:pdf intitle:"financial report"', "engine": "google"}
-        ]
+        "reports": [
+            'filetype:pdf intitle:("financial report" OR "annual report")',
+        ],
     },
 }
 
-BIG_BRAND_KEYWORDS: List[str] = [
+BIG_BRAND_KEYWORDS: Set[str] = {
     "amazon",
-    "amazon.com",
     "etsy",
-    "etsy.com",
     "ebay",
-    "ebay.com",
     "walmart",
     "target",
     "aliexpress",
+    "alibaba",
     "shopify",
-    "myshopify.com",
-    "bigcartel",
+    "bigcommerce",
     "squarespace",
-    "wixsite",
+    "wix",
     "weebly",
-    "godaddy",
-    "marketplace",
-    "facebook.com",
-    "instagram.com",
-]
+    "wordpress",
+    "blogspot",
+    "tumblr",
+}
+
+SEARCH_ENGINES = ["google", "bing", "duckduckgo", "baidu", "yandex"]
+
+ALERT_CONFIG_DEFAULT = {
+    "smtp": {
+        "host": "smtp.gmail.com",
+        "port": 587,
+        "use_tls": True,
+    },
+    "webhook": {
+        "timeout": 10,
+        "headers": {"Content-Type": "application/json"},
+    },
+    "telegram": {
+        "parse_mode": "HTML",
+    },
+}
 
 
 class AppSettings(BaseSettings):
-    """Pydantic settings with environment variable support."""
+    """Main settings class with Pydantic validation."""
 
     model_config = SettingsConfigDict(
         env_file=".env",
-        env_ignore_empty=True,
+        env_prefix="",
         extra="ignore",
-        env_prefix="DORKSCOUT_",
     )
 
-    db_path: str = Field(default="dorkscout.db", alias="DB_PATH")
-    dorks_json_path: str = Field(default="dorks.json", alias="DORKS_JSON_PATH")
-    rate_limit: str = Field(default="20/minute", alias="RATE_LIMIT")
-    ollama_url: str = Field(
-        default="http://localhost:11434", alias="OLLAMA_URL"
-    )
-    telegram_bot_token: Optional[str] = Field(
-        default=None, alias="TELEGRAM_BOT_TOKEN"
-    )
-    search_engines: List[str] = Field(
-        default_factory=lambda: ["google", "bing", "duckduckgo", "baidu", "yandex"]
-    )
-    big_brand_keywords: List[str] = Field(
-        default_factory=lambda: BIG_BRAND_KEYWORDS.copy(), alias="BIG_BRAND_KEYWORDS"
-    )
-    alert_smtp: Dict[str, Any] = Field(
-        default_factory=lambda: {
-            "enabled": False,
-            "host": "smtp.gmail.com",
-            "port": 587,
-            "username": "",
-            "password": "",
-            "from_email": "",
-        }
-    )
-    alert_webhook: Dict[str, Any] = Field(
-        default_factory=lambda: {"enabled": False, "url": "", "type": "slack"}
-    )
+    DB_PATH: Path = Path("dorkscout.db")
+    DORKS_JSON_PATH: Path = Path("dorks.json")
+    NOISE_DOMAINS_PATH: Path = Path("config/noise_domains.txt")
+    RATE_LIMIT: str = "20/minute"
+    OLLAMA_HOST: str = "http://localhost:11434"
+    OLLAMA_MODEL: str = "llama3.2"
+    USER_AGENT: str = "DorkScout-Bot/0.1.0"
+    PROXY: Optional[str] = None
+    ENABLE_API_KEY_AUTH: bool = False
+    DORKSCOUT_API_KEY: Optional[str] = None
+    SMTP_HOST: str = "smtp.gmail.com"
+    SMTP_PORT: int = 587
+    SMTP_USER: Optional[str] = None
+    SMTP_PASSWORD: Optional[str] = None
+    ALERT_FROM_EMAIL: Optional[str] = "alerts@dorkscout.local"
+    TELEGRAM_BOT_TOKEN: Optional[str] = None
 
 
 @lru_cache(maxsize=1)
 def get_settings() -> AppSettings:
-    """Cached settings singleton."""
+    """Cached settings object."""
     return AppSettings()
 
 
-def get_big_brand_keywords() -> List[str]:
-    """Return copy of big-brand keywords used by relevance scoring.
+@lru_cache(maxsize=1)
+def get_noise_domains() -> Set[str]:
+    """Return a set of noise domains to be filtered from results.
 
-    Restored after the Pydantic BaseSettings migration that caused
-    the ImportError in detector.py (and therefore in test collection).
+    Loads from NOISE_DOMAINS_PATH if the file exists (supports comments with #).
+    Falls back to a default list built from BIG_BRAND_KEYWORDS and common marketplaces.
+    The function is cached for performance.
     """
-    return get_settings().big_brand_keywords.copy()
+    settings = get_settings()
+    noise_domains: Set[str] = set()
+
+    path = settings.NOISE_DOMAINS_PATH
+    if path.exists():
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                for raw_line in f:
+                    line = raw_line.strip()
+                    if line and not line.startswith("#"):
+                        noise_domains.add(line.lower())
+        except (OSError, UnicodeDecodeError):
+            pass
+
+    if not noise_domains:
+        for keyword in BIG_BRAND_KEYWORDS:
+            noise_domains.add(f"{keyword}.com")
+            if keyword not in ("amazon", "ebay"):
+                noise_domains.add(f"www.{keyword}.com")
+        noise_domains.update(
+            {
+                "amazon.co.uk",
+                "ebay.co.uk",
+                "paypal.com",
+                "stripe.com",
+                "braintree.com",
+                "myshopify.com",
+                "squareup.com",
+            }
+        )
+
+    return noise_domains
 
 
 def get_alert_config() -> Dict[str, Any]:
-    """Return alert configuration (deep copy for safety)."""
+    """Return a deep copy of alert configuration to avoid accidental mutation."""
     settings = get_settings()
-    cfg = {
-        "smtp": settings.alert_smtp,
-        "webhook": settings.alert_webhook,
-        "telegram": {
-            "enabled": bool(settings.telegram_bot_token),
-            "bot_token": settings.telegram_bot_token or "",
-            "parse_mode": "HTML",
-        },
-    }
-    return cfg
+    config = deepcopy(ALERT_CONFIG_DEFAULT)
+    config["smtp"]["user"] = settings.SMTP_USER
+    config["smtp"]["password"] = settings.SMTP_PASSWORD
+    config["smtp"]["from_email"] = settings.ALERT_FROM_EMAIL
+    config["telegram"]["bot_token"] = settings.TELEGRAM_BOT_TOKEN
+    return config
 
 
 @lru_cache(maxsize=1)
-def get_store() -> "DiscoveryStore":
-    """Return DiscoveryStore singleton (cached)."""
-    from .store import DiscoveryStore
-
-    return DiscoveryStore(db_path=get_settings().db_path)
-
-
-def get_scheduler() -> "AlertScheduler":
-    """Return AlertScheduler (initialises on first call)."""
-    from .scheduler import AlertScheduler
-
-    return AlertScheduler(store=get_store())
-
-
-@lru_cache(maxsize=1)
-def load_dorks() -> Dict[str, Any]:
-    """Load built-in dorks and deep-merge any user dorks.json."""
-    base = {k: v.copy() for k, v in DEFAULT_DORK_DB.items()}
-    path = Path(get_settings().dorks_json_path)
-    if path.exists():
+def get_dork_database() -> Dict[str, Any]:
+    """Load default dork database and deep merge with user dorks.json if present."""
+    db = deepcopy(DEFAULT_DORK_DB)
+    settings = get_settings()
+    user_path = settings.DORKS_JSON_PATH
+    if user_path.exists():
         try:
-            user_dorks = json.loads(path.read_text(encoding="utf-8"))
-            for cat, techs in user_dorks.items():
-                if cat not in base:
-                    base[cat] = {}
-                for tech, patterns in techs.items():
-                    base[cat][tech] = patterns
-        except Exception:
-            pass  # graceful fallback to defaults
-    return base
+            with open(user_path, encoding="utf-8") as f:
+                user_dorks = json.load(f)
+            for category, tech_dict in user_dorks.items():
+                if category not in db:
+                    db[category] = {}
+                for tech, patterns in tech_dict.items():
+                    if tech not in db[category]:
+                        db[category][tech] = []
+                    existing = {p for p in db[category][tech]}
+                    for pattern in patterns:
+                        if pattern not in existing:
+                            db[category][tech].append(pattern)
+        except (json.JSONDecodeError, OSError):
+            pass
+    return db
 
 
-__all__ = [
-    "get_settings",
-    "get_big_brand_keywords",
-    "get_alert_config",
-    "get_store",
-    "get_scheduler",
-    "load_dorks",
-    "DEFAULT_DORK_DB",
-    "BIG_BRAND_KEYWORDS",
-]
+def get_store():
+    """Dependency provider for DiscoveryStore."""
+    from .store import DiscoveryStore
+    settings = get_settings()
+    return DiscoveryStore(db_path=settings.DB_PATH)
+
+
+def get_scheduler():
+    """Dependency provider for AlertScheduler."""
+    from .scheduler import AlertScheduler
+    store = get_store()
+    return AlertScheduler(store=store)
