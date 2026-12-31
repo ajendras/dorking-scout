@@ -28,6 +28,7 @@ dependencies = [
     "typer>=0.9.0",
     "mypy>=1.13.0",
     "slowapi>=0.1.9",
+    "ruff>=0.7.2",
 ]
 
 [project.scripts]
@@ -71,3 +72,20 @@ ignore_errors = true
 [[tool.mypy.overrides]]
 module = "tests.*"
 ignore_errors = true
+
+[tool.ruff]
+line-length = 88
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "F", "B", "I", "UP", "SIM", "RUF"]
+fixable = ["ALL"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["dorkscout"]
+
+[tool.ruff.format]
+quote-style = "double"
+indent-style = "space"
+skip-magic-trailing-comma = false
+line-ending = "auto"

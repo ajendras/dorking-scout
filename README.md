@@ -753,6 +753,17 @@ End-to-end tests for the full bulk CLI pipeline (argument parsing, dry-run simul
 
 **New**: parametrized tests in `test_search.py` now comprehensively exercise the prune CLI (different day thresholds, JSON vs human output) and schedules CRUD from terminal (`list`, `create` with multiple alert types, `delete` with/without `--force`). Mocks ensure fast, isolated runs while verifying output, exit codes and store/scheduler interactions. Comprehensive parametrized unit tests were added for `build_query()` (covering term quoting, multi-word phrases, operator preservation and edge cases), `calculate_relevance_score()` (brand penalization, age weighting, independent vs marketplace domains) and `is_noise_domain()` (noise list matching for marketplaces and big brands).
 
+**Development**
+
+Ruff is used for linting and formatting (see `pyproject.toml` for configuration). Run checks locally with:
+
+```bash
+ruff check .
+ruff format --check .
+```
+
+Or install pre-commit hooks (see `.pre-commit-config.yaml`) to automatically run on commit. The CI workflow runs ruff, mypy and pytest on every push/PR.
+
 ## 📍 Roadmap
 <!-- roadmap:start -->
 - [x] **v0.1.0** — first release: Curated Dorks, Multi-Engine, Niche Explorer, API-less Scan
@@ -813,7 +824,7 @@ End-to-end tests for the full bulk CLI pipeline (argument parsing, dry-run simul
 - [x] Write parametrized unit tests for build_query, relevance scoring and noise-domain filtering
 - [x] Add pagination, offset & limit query params to /api/domains endpoint and matching store method
 - [x] Create docs/architecture.md with data-flow diagrams from dork loading through enrichment to alerts
-- [ ] Add ruff linting + formatting to pyproject.toml, CI workflow and pre-commit config
+- [x] Add ruff linting + formatting to pyproject.toml, CI workflow and pre-commit config
 - [ ] Enhance /api/health with per-engine cache hit rates, DB query stats and last-prune timestamp
 - [ ] Update README quick-start with docker-compose one-liner and latest CLI wizard screenshots
 
