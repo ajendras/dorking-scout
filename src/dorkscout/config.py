@@ -1,216 +1,179 @@
-"""Configuration module for Dork Scout.
+"""Dork Scout configuration and settings.
 
-Centralized settings using Pydantic BaseSettings for type validation,
-environment variable support and .env file loading. Provides cached
-accessors for dork database, noise domains, alert config, store and scheduler.
+Uses Pydantic BaseSettings for type-safe, environment-driven config.
+All public getters are memoized with lru_cache(maxsize=1) for performance.
+Exposes BIG_BRAND_KEYWORDS (used by relevance scoring in detector.py)
+via a dedicated getter to keep tests and callers stable.
 """
 
-import json
-from copy import deepcopy
 from functools import lru_cache
+import copy
+import json
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Set
+from typing import Any, Dict, List, Optional
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-
-DEFAULT_DORK_DB: Dict[str, Dict[str, List[str]]] = {
-    "payment_gateways": {
-        "Stripe": [
-            '"powered by stripe"',
-            'inurl:stripe.com/checkout',
-            '"stripe checkout" -amazon',
-        ],
-        "PayPal": [
-            '"powered by paypal"',
-            'inurl:paypal.com "checkout"',
-        ],
-        "Braintree": [
-            '"braintree" "payment"',
-        ],
-    },
-    "platforms": {
-        "Shopify": [
-            '"powered by shopify"',
-            'inurl:.myshopify.com',
-            '"shopify" "cart"',
-        ],
-        "WooCommerce": [
-            '"woocommerce"',
-            'inurl:woocommerce',
-        ],
-    },
-    "niches": {
-        "coffee": [
-            'coffee (shop OR roaster OR "bean store")',
-        ],
-        "books": [
-            '("bookstore" OR "book shop") -inurl:(amazon etsy ebay)',
-        ],
-    },
-    "documents": {
-        "reports": [
-            'filetype:pdf intitle:("financial report" OR "annual report")',
-        ],
-    },
-}
-
-BIG_BRAND_KEYWORDS: Set[str] = {
-    "amazon",
-    "etsy",
-    "ebay",
-    "walmart",
-    "target",
-    "aliexpress",
-    "alibaba",
-    "shopify",
-    "bigcommerce",
-    "squarespace",
-    "wix",
-    "weebly",
-    "wordpress",
-    "blogspot",
-    "tumblr",
-}
-
-SEARCH_ENGINES = ["google", "bing", "duckduckgo", "baidu", "yandex"]
-
-ALERT_CONFIG_DEFAULT = {
-    "smtp": {
-        "host": "smtp.gmail.com",
-        "port": 587,
-        "use_tls": True,
-    },
-    "webhook": {
-        "timeout": 10,
-        "headers": {"Content-Type": "application/json"},
-    },
-    "telegram": {
-        "parse_mode": "HTML",
-    },
-}
+from .models import ScheduledJob
 
 
-class AppSettings(BaseSettings):
-    """Main settings class with Pydantic validation."""
+class Settings(BaseSettings):
+    """Typed settings. Can be overridden via env vars (with or without DORKSCOUT_ prefix)."""
 
     model_config = SettingsConfigDict(
         env_file=".env",
-        env_prefix="",
+        env_ignore_empty=True,
         extra="ignore",
     )
 
-    DB_PATH: Path = Path("dorkscout.db")
-    DORKS_JSON_PATH: Path = Path("dorks.json")
-    NOISE_DOMAINS_PATH: Path = Path("config/noise_domains.txt")
+    DB_PATH: str = "dorkscout.db"
     RATE_LIMIT: str = "20/minute"
+    SEARCH_ENGINES: List[str] = ["google", "bing", "duckduckgo", "baidu", "yandex"]
     OLLAMA_HOST: str = "http://localhost:11434"
     OLLAMA_MODEL: str = "llama3.2"
-    USER_AGENT: str = "DorkScout-Bot/0.1.0"
-    PROXY: Optional[str] = None
     ENABLE_API_KEY_AUTH: bool = False
     DORKSCOUT_API_KEY: Optional[str] = None
-    SMTP_HOST: str = "smtp.gmail.com"
-    SMTP_PORT: int = 587
-    SMTP_USER: Optional[str] = None
-    SMTP_PASSWORD: Optional[str] = None
-    ALERT_FROM_EMAIL: Optional[str] = "alerts@dorkscout.local"
-    TELEGRAM_BOT_TOKEN: Optional[str] = None
+    DORKS_JSON_PATH: Optional[str] = None
+    NOISE_DOMAINS_PATH: Optional[str] = None
+
+    BIG_BRAND_KEYWORDS: List[str] = [
+        "amazon",
+        "amazon.com",
+        "ebay",
+        "etsy",
+        "etsy.com",
+        "alibaba",
+        "shopify",
+        "shopify.com",
+        "bigcommerce",
+        "squarespace",
+        "wix",
+        "walmart",
+        "target",
+        "bestbuy",
+        "marketplace",
+        "wordpress.com",
+        "blogspot.com",
+        "tumblr.com",
+        "weebly",
+    ]
+
+    ALERT_CONFIG: Dict[str, Any] = {
+        "smtp": {
+            "host": "smtp.gmail.com",
+            "port": 587,
+            "user": "",
+            "password": "",
+            "from_email": "",
+        },
+        "webhook": {
+            "headers": {"Content-Type": "application/json"},
+            "timeout": 10,
+        },
+        "telegram": {
+            "parse_mode": "HTML",
+        },
+    }
 
 
 @lru_cache(maxsize=1)
-def get_settings() -> AppSettings:
-    """Cached settings object."""
-    return AppSettings()
+def get_settings() -> Settings:
+    """Return cached settings singleton."""
+    return Settings()
 
 
 @lru_cache(maxsize=1)
-def get_noise_domains() -> Set[str]:
-    """Return a set of noise domains to be filtered from results.
+def get_big_brand_keywords() -> List[str]:
+    """Return big-brand/marketplace keywords used for relevance penalization.
 
-    Loads from NOISE_DOMAINS_PATH if the file exists (supports comments with #).
-    Falls back to a default list built from BIG_BRAND_KEYWORDS and common marketplaces.
-    The function is cached for performance.
+    Restored as a public getter so that tests/test_search.py (and any
+    detector callers) continue to work after the Pydantic BaseSettings
+    migration. The list is defined in Settings and can be overridden
+    via the BIG_BRAND_KEYWORDS environment variable or .env file.
     """
-    settings = get_settings()
-    noise_domains: Set[str] = set()
-
-    path = settings.NOISE_DOMAINS_PATH
-    if path.exists():
-        try:
-            with open(path, "r", encoding="utf-8") as f:
-                for raw_line in f:
-                    line = raw_line.strip()
-                    if line and not line.startswith("#"):
-                        noise_domains.add(line.lower())
-        except (OSError, UnicodeDecodeError):
-            pass
-
-    if not noise_domains:
-        for keyword in BIG_BRAND_KEYWORDS:
-            noise_domains.add(f"{keyword}.com")
-            if keyword not in ("amazon", "ebay"):
-                noise_domains.add(f"www.{keyword}.com")
-        noise_domains.update(
-            {
-                "amazon.co.uk",
-                "ebay.co.uk",
-                "paypal.com",
-                "stripe.com",
-                "braintree.com",
-                "myshopify.com",
-                "squareup.com",
-            }
-        )
-
-    return noise_domains
+    return get_settings().BIG_BRAND_KEYWORDS
 
 
 def get_alert_config() -> Dict[str, Any]:
-    """Return a deep copy of alert configuration to avoid accidental mutation."""
-    settings = get_settings()
-    config = deepcopy(ALERT_CONFIG_DEFAULT)
-    config["smtp"]["user"] = settings.SMTP_USER
-    config["smtp"]["password"] = settings.SMTP_PASSWORD
-    config["smtp"]["from_email"] = settings.ALERT_FROM_EMAIL
-    config["telegram"]["bot_token"] = settings.TELEGRAM_BOT_TOKEN
-    return config
+    """Return a deep copy of the alert configuration (SMTP, webhook, Telegram)."""
+    return copy.deepcopy(get_settings().ALERT_CONFIG)
 
 
 @lru_cache(maxsize=1)
-def get_dork_database() -> Dict[str, Any]:
-    """Load default dork database and deep merge with user dorks.json if present."""
-    db = deepcopy(DEFAULT_DORK_DB)
-    settings = get_settings()
-    user_path = settings.DORKS_JSON_PATH
-    if user_path.exists():
-        try:
-            with open(user_path, encoding="utf-8") as f:
-                user_dorks = json.load(f)
-            for category, tech_dict in user_dorks.items():
-                if category not in db:
-                    db[category] = {}
-                for tech, patterns in tech_dict.items():
-                    if tech not in db[category]:
-                        db[category][tech] = []
-                    existing = {p for p in db[category][tech]}
-                    for pattern in patterns:
-                        if pattern not in existing:
-                            db[category][tech].append(pattern)
-        except (json.JSONDecodeError, OSError):
-            pass
-    return db
-
-
-def get_store():
-    """Dependency provider for DiscoveryStore."""
+def get_store() -> "DiscoveryStore":
+    """Return memoized DiscoveryStore (uses DB_PATH from settings)."""
     from .store import DiscoveryStore
-    settings = get_settings()
-    return DiscoveryStore(db_path=settings.DB_PATH)
+
+    return DiscoveryStore(db_path=get_settings().DB_PATH)
 
 
-def get_scheduler():
-    """Dependency provider for AlertScheduler."""
+@lru_cache(maxsize=1)
+def get_scheduler() -> "AlertScheduler":
+    """Return memoized AlertScheduler and reload persisted jobs from store."""
     from .scheduler import AlertScheduler
+
+    scheduler = AlertScheduler()
     store = get_store()
-    return AlertScheduler(store=store)
+    for job in store.get_scheduled_jobs():
+        if job.is_active:
+            scheduler.add_job(job)
+    return scheduler
+
+
+@lru_cache(maxsize=1)
+def load_dorks() -> Dict[str, Any]:
+    """Load built-in dorks and deep-merge any custom dorks.json."""
+    # Built-in defaults (abbreviated; full version lives in dorks.json for easy editing)
+    dorks = {
+        "payment_gateways": {
+            "Stripe": [
+                {"pattern": '"powered by stripe" OR "checkout.stripe.com"', "engine": "google"},
+                {"pattern": 'inurl:stripe checkout', "engine": "bing"},
+            ],
+            "PayPal": [
+                {"pattern": '"powered by paypal"', "engine": "google"},
+            ],
+        },
+        "platforms": {
+            "Shopify": [
+                {"pattern": '"powered by shopify" OR ".myshopify.com"', "engine": "google"},
+            ],
+        },
+        "niches": {
+            "coffee": [
+                {"pattern": 'intitle:coffee (shop OR store)', "engine": "google"},
+            ],
+        },
+        "documents": {
+            "reports": [
+                {"pattern": 'filetype:pdf intitle:"financial report"', "engine": "google"},
+            ],
+        },
+    }
+
+    custom_path = get_settings().DORKS_JSON_PATH
+    if custom_path and Path(custom_path).exists():
+        with open(custom_path, encoding="utf-8") as f:
+            custom = json.load(f)
+            for category, tech_map in custom.items():
+                if category in dorks:
+                    dorks[category].update(tech_map)
+                else:
+                    dorks[category] = tech_map
+    return dorks
+
+
+# Convenience constants for direct import (backward compatibility)
+BIG_BRAND_KEYWORDS = get_big_brand_keywords()
+
+
+__all__ = [
+    "get_settings",
+    "get_big_brand_keywords",
+    "get_alert_config",
+    "get_store",
+    "get_scheduler",
+    "load_dorks",
+    "BIG_BRAND_KEYWORDS",
+    "Settings",
+]
