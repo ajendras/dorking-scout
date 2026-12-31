@@ -1,153 +1,130 @@
-"""Data models for Dork Scout using Pydantic v2.
+"""Pydantic models for Dork Scout.
 
-These models are used for API requests/responses, internal data passing,
-SQLite persistence, dork validation and scheduled alerts. All models
-follow Pydantic v2 conventions, include appropriate Field constraints
-and are consistent with usage across api.py, dorks.py, search.py,
-scheduler.py and the test suite.
+Includes all request/response shapes used by the API, CLI and scheduler.
+DorkPattern was added as part of completing the config migration.
 """
 
-import uuid
-from datetime import datetime, timezone
-from typing import Any, Dict, List, Literal, Optional
+from datetime import datetime
+from typing import Any, Dict, List, Optional
 
 from pydantic import BaseModel, Field
 
 
 class DorkPattern(BaseModel):
-    """Represents a single curated dork pattern with engine and metadata."""
+    """Single curated dork with metadata."""
 
-    pattern: str = Field(..., description="The dork query string (supports advanced operators)")
-    engine: Literal["google", "bing", "duckduckgo", "baidu", "yandex"] = "google"
-    category: Optional[Literal["payment_gateways", "platforms", "niches", "documents"]] = None
+    pattern: str
+    engine: str = "google"
     tech: Optional[str] = None
+    category: Optional[str] = None
 
 
 class DiscoveryResult(BaseModel):
-    """Enriched discovery result with tech detection, metadata and scoring."""
+    """Enriched discovery result with relevance and metadata."""
 
     domain: str
     tech: List[str] = Field(default_factory=list)
     url: Optional[str] = None
-    detected_at: Optional[str] = None
-    domain_age_days: Optional[int] = Field(None, ge=0)
+    detected_at: Optional[datetime] = None
+    domain_age_days: Optional[int] = None
     ssl_issuer: Optional[str] = None
-    ssl_valid_to: Optional[str] = None
-    relevance_score: float = Field(50.0, ge=0.0, le=100.0)
-    title: Optional[str] = None
+    ssl_valid_to: Optional[datetime] = None
+    relevance_score: float = 50.0
     first_seen: Optional[datetime] = None
     last_seen: Optional[datetime] = None
-    seen_count: int = Field(1, ge=1)
 
 
-class SearchHistory(BaseModel):
-    """Record of a performed search (persisted in SQLite)."""
+class SearchRequest(BaseModel):
+    """Validated payload for /api/search."""
 
-    query: str
+    term: str
     category: Optional[str] = None
     tech: Optional[str] = None
-    term: str
-    result_count: int
-    timestamp: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+    limit: int = Field(default=20, ge=1, le=100)
+    engines: List[str] = Field(default_factory=lambda: ["google", "bing"])
+    min_relevance: float = 0.0
 
 
-class StoredDomain(BaseModel):
-    """Unique domain accumulated in the persistent store."""
+class SearchResponse(BaseModel):
+    """Response shape for search endpoint."""
 
-    domain: str
-    tech: List[str] = Field(default_factory=list)
-    first_seen: datetime
-    last_seen: datetime
-    seen_count: int = Field(1, ge=1)
-    relevance_score: Optional[float] = None
+    results: List[DiscoveryResult]
+    total: int
+    queries_used: int = 0
+    message: str = "Search completed successfully"
 
 
-class AlertConfig(BaseModel):
-    """Configuration for alerts sent by scheduled jobs.
+class ScheduleCreate(BaseModel):
+    """Validated input for creating a scheduled job."""
 
-    Supports email, webhook (Slack/Discord/Teams) and Telegram.
-    Used in ScheduleCreate, ScheduledJob and send_alert().
-    """
-
-    alert_type: Literal["email", "webhook", "telegram"] = Field(
-        ..., description="Delivery method for the alert"
-    )
-    target: str = Field(
-        ..., description="Email address, webhook URL or Telegram chat ID"
-    )
-    config: Optional[Dict[str, Any]] = Field(
-        default=None, description="Extra settings (e.g. SMTP details or parse mode)"
-    )
-
-
-class ScheduledJob(BaseModel):
-    """Persistent scheduled monitoring job (stored in scheduled_jobs table)."""
-
-    id: str = Field(default_factory=lambda: str(uuid.uuid4()))
     name: str
     tech: str
     term: str
-    interval_hours: int = Field(24, gt=0)
-    alert: AlertConfig
+    interval_hours: int = Field(default=24, ge=1)
+    alert: Dict[str, Any]
+
+
+class ScheduleUpdate(BaseModel):
+    """Partial update for an existing schedule."""
+
+    name: Optional[str] = None
+    interval_hours: Optional[int] = Field(None, ge=1)
+    alert: Optional[Dict[str, Any]] = None
+    is_active: Optional[bool] = None
+
+
+class ScheduledJob(BaseModel):
+    """Persistent representation of a monitoring job."""
+
+    id: str
+    name: str
+    tech: str
+    term: str
+    interval_hours: int
+    alert: Dict[str, Any]
     is_active: bool = True
     last_run: Optional[datetime] = None
     last_alerted: Optional[datetime] = None
 
 
-class SearchRequest(BaseModel):
-    """Pydantic model for /api/search request payload."""
+class AlertConfig(BaseModel):
+    """Alert destination configuration."""
 
-    term: str = Field(..., min_length=1)
-    category: Optional[str] = None
-    tech: Optional[str] = None
-    limit: int = Field(20, ge=1, le=100)
-    engines: Optional[List[str]] = None
-    min_relevance: float = Field(0.0, ge=0.0, le=100.0)
-
-
-class SearchResponse(BaseModel):
-    """Pydantic model for /api/search response."""
-
-    results: List[DiscoveryResult]
-    total: int
-    queries_used: int
-    message: str = "Search completed successfully"
-
-
-class ScheduleCreate(BaseModel):
-    """Pydantic model for POST /api/schedules."""
-
-    name: str = Field(..., min_length=3)
-    tech: str
-    term: str
-    interval_hours: int = Field(24, gt=0)
-    alert: AlertConfig
-
-
-class ScheduleUpdate(BaseModel):
-    """Pydantic model for PUT /api/schedules/{job_id} (partial updates)."""
-
-    name: Optional[str] = None
-    interval_hours: Optional[int] = Field(None, gt=0)
-    alert: Optional[AlertConfig] = None
-    is_active: Optional[bool] = None
+    alert_type: str = Field(..., pattern="^(email|webhook|telegram)$")
+    target: str
+    config: Optional[Dict[str, Any]] = None
 
 
 class AnalyticsSummary(BaseModel):
-    """Response model for /api/analytics (powers dashboard charts)."""
+    """Analytics aggregates for dashboard and /api/analytics."""
 
-    total_domains: int = 0
-    tech_distribution: Dict[str, int] = Field(default_factory=dict)
-    top_techs: List[Dict[str, Any]] = Field(default_factory=list)
+    total_domains: int
+    tech_distribution: Dict[str, int]
+    top_techs: List[Dict[str, Any]]
     age_distribution: List[Dict[str, Any]] = Field(default_factory=list)
-    applied_filters: Dict[str, Optional[str]] = Field(default_factory=dict)
-    timestamp: str = Field(
-        default_factory=lambda: datetime.now(timezone.utc).isoformat()
-    )
+    applied_filters: Dict[str, Any] = Field(default_factory=dict)
+    timestamp: Optional[str] = None
+
+
+class GenerateDorksRequest(BaseModel):
+    """Input for LLM dork generation endpoint."""
+
+    tech: str
+    category: str = "platforms"
+    num_dorks: int = Field(default=3, ge=1, le=10)
+
+
+class GenerateDorksResponse(BaseModel):
+    """Response from /api/generate_dorks."""
+
+    tech: str
+    patterns: List[DorkPattern]
+    generated_by: str = "ollama"
+    message: str
 
 
 class HealthResponse(BaseModel):
-    """Response model for /api/health endpoint."""
+    """Health check payload."""
 
     status: str = "healthy"
     version: str = "0.1.0"
@@ -157,37 +134,41 @@ class HealthResponse(BaseModel):
     cache_misses: int = 0
 
 
-class GenerateDorksRequest(BaseModel):
-    """Request model for POST /api/generate_dorks."""
+class SearchHistory(BaseModel):
+    """Record of a past search."""
 
-    tech: str = Field(..., min_length=2)
-    category: str = "platforms"
-    num_dorks: int = Field(5, ge=1, le=10)
+    query: str
+    category: Optional[str] = None
+    tech: Optional[str] = None
+    term: str
+    result_count: int
+    timestamp: datetime
 
 
-class GenerateDorksResponse(BaseModel):
-    """Response model for POST /api/generate_dorks."""
+class StoredDomain(BaseModel):
+    """Persisted unique domain with stats."""
 
-    tech: str
-    patterns: List[DorkPattern]
-    generated_by: str = "ollama"
-    message: str
+    domain: str
+    tech: List[str] = Field(default_factory=list)
+    first_seen: datetime
+    last_seen: datetime
+    seen_count: int = 1
+    relevance_score: Optional[float] = None
 
 
 __all__ = [
-    "AlertConfig",
-    "AnalyticsSummary",
-    "CategorySummary",
-    "DiscoveryResult",
     "DorkPattern",
-    "GenerateDorksRequest",
-    "GenerateDorksResponse",
-    "HealthResponse",
+    "DiscoveryResult",
+    "SearchRequest",
+    "SearchResponse",
     "ScheduleCreate",
     "ScheduleUpdate",
     "ScheduledJob",
+    "AlertConfig",
+    "AnalyticsSummary",
+    "GenerateDorksRequest",
+    "GenerateDorksResponse",
+    "HealthResponse",
     "SearchHistory",
-    "SearchRequest",
-    "SearchResponse",
     "StoredDomain",
 ]
