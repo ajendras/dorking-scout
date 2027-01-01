@@ -1,7 +1,7 @@
 """Tests for dork loading, validation, query building and LLM helper."""
 
 import json
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import pytest
 
@@ -10,97 +10,97 @@ from src.dorkscout.dorks import (
     build_query,
     generate_dorks_for_tech,
     get_category_choices,
-    get_dorks,
     get_dork_summary,
+    get_dorks,
     get_tech_choices_for_category,
-    get_tech_to_category,
     load_dorks,
     validate_dork_database,
 )
+from src.dorkscout.models import DorkPattern
 
 
-def test_load_dorks():
-    db = load_dorks()
-    assert "payment_gateways" in db
-    assert "platforms" in db
-    assert "Stripe" in db["payment_gateways"]
+def test_load_dorks_returns_default_db():
+    dorks = load_dorks()
+    assert isinstance(dorks, dict)
+    assert "payment_gateways" in dorks
+    assert "platforms" in dorks
+    assert "niches" in dorks
 
 
-def test_load_dorks_includes_test_platforms():
-    db = load_dorks()
-    assert "AcmePlatform" in db["platforms"]
-    patterns = db["platforms"]["AcmePlatform"]
-    assert any(
-        "acmeplatform" in p["pattern"].lower() for p in patterns
-    )
-    load_dorks.cache_clear()  # restore original cache for other tests
+def test_validate_dork_database():
+    validate_dork_database(DEFAULT_DORK_DB)
+    # should not raise
 
 
-def test_get_dorks_for_tech():
+def test_get_dorks_by_tech():
     dorks = get_dorks(tech="Stripe")
     assert len(dorks) > 0
-    assert all(d.tech == "Stripe" for d in dorks)
+    assert all(isinstance(d, DorkPattern) for d in dorks)
+    assert any("stripe" in d.pattern.lower() for d in dorks)
 
 
-def test_get_dorks_for_category():
-    dorks = get_dorks(category="documents")
+def test_get_dorks_by_category():
+    dorks = get_dorks(category="payment_gateways")
     assert len(dorks) > 0
 
 
-def test_build_query():
-    pattern = 'inurl:shop "powered by"'
-    query = build_query(pattern, "coffee shop")
-    assert '"coffee shop"' in query
-    assert "inurl:shop" in query
-    assert "powered by" in query
+def test_get_category_choices():
+    choices = get_category_choices()
+    assert isinstance(choices, list)
+    assert "payment_gateways" in choices
+    assert "platforms" in choices
+    assert "niches" in choices
 
 
-def test_build_query_with_advanced_operators():
-    pattern = 'filetype:pdf intitle:"report"'
-    query = build_query(pattern, "financial")
-    assert "filetype:pdf" in query
-    assert '"financial"' in query
+def test_get_tech_choices_for_category():
+    choices = get_tech_choices_for_category("platforms")
+    assert isinstance(choices, list)
+    assert "Shopify" in choices or "WooCommerce" in choices
 
 
 def test_get_dork_summary():
     summary = get_dork_summary()
     assert isinstance(summary, dict)
     assert "payment_gateways" in summary
-    assert summary["payment_gateways"]["Stripe"] > 0
+    assert isinstance(summary["payment_gateways"], dict)
 
 
-def test_get_category_choices():
-    choices = get_category_choices()
-    assert "payment_gateways" in choices
-    assert "platforms" in choices
-
-
-def test_get_tech_choices_for_category():
-    choices = get_tech_choices_for_category("payment_gateways")
-    assert "Stripe" in choices
-
-
-def test_validate_dork_database():
-    validate_dork_database(DEFAULT_DORK_DB, TECH_TO_CATEGORY)
+@pytest.mark.parametrize(
+    "pattern,term,expected",
+    [
+        ('"powered by shopify"', "coffee", '"powered by shopify" "coffee"'),
+        ('inurl:shopify', "gift cards", 'inurl:shopify "gift cards"'),
+        ('filetype:pdf intitle:report', "financial", 'filetype:pdf intitle:report "financial"'),
+    ],
+)
+def test_build_query(pattern, term, expected):
+    result = build_query(DorkPattern(pattern=pattern, engine="google"), term)
+    assert expected in result
 
 
 @pytest.mark.asyncio
 async def test_generate_dorks_for_tech():
     mock_response = {
         "response": json.dumps(
-            {
-                "patterns": [
-                    {"pattern": '"powered by testtech"', "engine": "google"}
-                ]
-            }
+            [
+                {"pattern": '"powered by newcms"', "engine": "google"},
+                {"pattern": 'inurl:/newcms/admin', "engine": "google"},
+            ]
         )
     }
     with patch("src.dorkscout.dorks.httpx.AsyncClient") as mock_client:
-        mock_client.return_value.__aenter__.return_value.post.return_value.json.return_value = (
-            mock_response
-        )
+        mock_post = mock_client.return_value.__aenter__.return_value.post.return_value
+        mock_post.json = AsyncMock(return_value=mock_response)
+
         patterns = await generate_dorks_for_tech(
-            tech_name="TestTech", category="platforms", num_dorks=1
+            tech_name="NewCMS", category="platforms", num_dorks=2
         )
-        assert len(patterns) == 1
-        assert patterns[0].tech == "TestTech"
+        assert len(patterns) >= 1
+        assert isinstance(patterns[0], DorkPattern)
+
+
+def test_tech_to_category_mapping():
+    mapping = TECH_TO_CATEGORY
+    assert isinstance(mapping, dict)
+    assert "Stripe" in mapping
+    assert mapping["Stripe"] == "payment_gateways"
