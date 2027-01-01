@@ -825,7 +825,7 @@ Or install pre-commit hooks (see `.pre-commit-config.yaml`) to automatically run
 - [x] Add pagination, offset & limit query params to /api/domains endpoint and matching store method
 - [x] Create docs/architecture.md with data-flow diagrams from dork loading through enrichment to alerts
 - [x] Add ruff linting + formatting to pyproject.toml, CI workflow and pre-commit config
-- [ ] Enhance /api/health with per-engine cache hit rates, DB query stats and last-prune timestamp
+- [x] Enhance /api/health with per-engine cache hit rates, DB query stats and last-prune timestamp
 - [ ] Update README quick-start with docker-compose one-liner and latest CLI wizard screenshots
 
 > 🤖 This roadmap is worked through continuously — ideas and PRs welcome!
