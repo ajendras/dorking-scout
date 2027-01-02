@@ -1,14 +1,11 @@
 """Web routes and HTMX handlers for the UI (index, analytics, schedules CRUD)."""
 
-from datetime import datetime
-from typing import Optional
-
-from fastapi import APIRouter, Form, Request, status
-from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi import APIRouter, Form, Request
+from fastapi.responses import HTMLResponse
 from fastapi.templating import Jinja2Templates
 
-from src.dorkscout.config import get_scheduler, get_store
-from src.dorkscout.models import ScheduleCreate, ScheduledJob
+from .config import get_scheduler, get_store
+from .models import ScheduleCreate
 
 router = APIRouter()
 templates = Jinja2Templates(directory="templates")
@@ -16,114 +13,95 @@ templates = Jinja2Templates(directory="templates")
 
 @router.get("/", response_class=HTMLResponse)
 def index(request: Request):
-    """Render the main search UI."""
-    store = get_store()
-    total_domains = store.get_total_unique_domains()
+    """Main landing page with dork browser, results pane and tabs."""
     return templates.TemplateResponse(
-        "index.html",
-        {"request": request, "total_domains": total_domains},
+        "index.html", {"request": request, "tab": "search"}
     )
 
 
 @router.get("/analytics", response_class=HTMLResponse)
-def analytics(request: Request):
-    """Render the analytics dashboard with Chart.js."""
+def analytics_page(request: Request):
+    """Analytics dashboard with live-updating Chart.js graphs."""
     return templates.TemplateResponse(
         "index.html", {"request": request, "tab": "analytics"}
     )
 
 
 @router.get("/schedules", response_class=HTMLResponse)
-def schedules(request: Request):
-    """Render the schedules management page (live table via HTMX)."""
+def schedules_page(request: Request):
+    """Schedules CRUD page with live table, forms and HTMX partials."""
     store = get_store()
-    scheduler = get_scheduler()
     jobs = store.get_scheduled_jobs()
     return templates.TemplateResponse(
         "schedules.html",
         {
             "request": request,
             "jobs": jobs,
-            "scheduler_status": scheduler.running,
         },
     )
 
 
-@router.post("/schedules", response_class=HTMLResponse)
-def create_schedule_form(
+@router.post("/schedules/add", response_class=HTMLResponse)
+def add_schedule_htmx(
     request: Request,
     name: str = Form(...),
     tech: str = Form(...),
     term: str = Form(...),
-    interval_hours: int = Form(...),
-    alert_type: str = Form(...),
+    interval_hours: int = Form(24),
+    alert_type: str = Form("webhook"),
     target: str = Form(...),
 ):
-    """HTMX form handler to create a new scheduled alert job."""
+    """HTMX endpoint to create schedule and return refreshed table fragment."""
     store = get_store()
     scheduler = get_scheduler()
     alert = {"alert_type": alert_type, "target": target}
-    job_data = ScheduleCreate(
+    create = ScheduleCreate(
         name=name,
         tech=tech,
         term=term,
         interval_hours=interval_hours,
         alert=alert,
     )
-    job = store.add_scheduled_job(job_data)
+    job = ScheduledJob(  # type: ignore[name-defined]  # model handles id
+        id=None,
+        name=create.name,
+        tech=create.tech,
+        term=create.term,
+        interval_hours=create.interval_hours,
+        alert=create.alert,
+        is_active=True,
+    )
+    store.add_scheduled_job(job)
     scheduler.add_job(job)
-    return RedirectResponse("/schedules", status_code=status.HTTP_303_SEE_OTHER)
-
-
-@router.post("/schedules/delete/{job_id}", response_class=HTMLResponse)
-def delete_schedule_form(
-    request: Request,
-    job_id: str,
-):
-    """HTMX form handler to delete a scheduled job."""
-    store = get_store()
-    scheduler = get_scheduler()
-    scheduler.remove_job(job_id)
-    store.delete_scheduled_job(job_id)
-    return RedirectResponse("/schedules", status_code=status.HTTP_303_SEE_OTHER)
-
-
-@router.post(
-    "/schedules/run/{job_id}",
-    response_class=HTMLResponse,
-    include_in_schema=False,
-)
-def run_now(
-    request: Request,
-    job_id: str,
-):
-    """Run a scheduled job immediately (background)."""
-    scheduler = get_scheduler()
-    scheduler.run_job_now(job_id)
-    return RedirectResponse("/schedules", status_code=status.HTTP_303_SEE_OTHER)
-
-
-@router.get("/schedules/table", response_class=HTMLResponse)
-def schedules_table(request: Request):
-    """HTMX partial: refresh the jobs table."""
-    store = get_store()
     jobs = store.get_scheduled_jobs()
     return templates.TemplateResponse(
-        "schedules.html",
-        {"request": request, "jobs": jobs, "partial": True},
+        "partials/schedule_table.html",
+        {"request": request, "jobs": jobs},
     )
 
 
-@router.post("/schedules/edit/{job_id}", response_class=HTMLResponse)
-def edit_schedule_form(
-    request: Request,
-    job_id: str,
-    name: str = Form(...),
-    interval_hours: int = Form(...),
-):
-    """HTMX handler for inline schedule edits."""
+@router.post("/schedules/{job_id}/run", response_class=HTMLResponse)
+def run_now_htmx(request: Request, job_id: str):
+    """HTMX endpoint to trigger a scheduled job immediately."""
+    scheduler = get_scheduler()
+    scheduler.run_job_now(job_id)
+    store = get_store()
+    jobs = store.get_scheduled_jobs()
+    return templates.TemplateResponse(
+        "partials/schedule_table.html",
+        {"request": request, "jobs": jobs},
+    )
+
+
+@router.delete("/schedules/{job_id}", response_class=HTMLResponse)
+def delete_schedule_htmx(request: Request, job_id: str):
+    """HTMX endpoint to delete a job and return updated table."""
     store = get_store()
     scheduler = get_scheduler()
-    scheduler.update_job(job_id, name, interval_hours)
-    store.update_scheduled_job(job_id, name, interval_hours)
-    return RedirectResponse("/schedules", status_code=status.HTTP_303_SEE_OTHER)
+    store.delete_scheduled_job(job_id)
+    scheduler.remove_job(job_id)
+    jobs = store.get_scheduled_jobs()
+    return templates.TemplateResponse(
+        "partials/schedule_table.html",
+        {"request": request, "jobs": jobs},
+    )
