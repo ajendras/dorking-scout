@@ -241,6 +241,61 @@ The app will be available at http://127.0.0.1:8000 with the warm organic UI (sof
 
 ## ⚡ Quick start
 
+**Docker one-liner (recommended)**
+
+```bash
+git clone https://github.com/ajendras/dorking-scout.git && cd dorkscout && mkdir -p data config && docker compose up --build -d
+```
+
+The UI will be available at http://localhost:8000 (data persists in `./data`).
+
+**CLI wizard (latest)**
+
+```bash
+pip install -e .
+dork-scout wizard
+```
+
+The wizard uses beautiful questionary prompts (earthy color scheme) to select category, technology and term, runs the full pipeline (multi-engine search, deduplication, tech detection, enrichment, relevance scoring) and offers CSV export.
+
+**Latest CLI wizard screenshots (terminal views):**
+
+**Screenshot 1 – Category & tech selection**
+```text
+╭───────────────────────────── Dork Scout Wizard ─────────────────────────────╮
+│                                                                             │
+? Which category are you interested in?                                       │
+  payment_gateways                                                              │
+> platforms                                                                     │
+  niches                                                                        │
+  documents                                                                     │
+                                                                                │
+? Select technology (for platforms)                                            │
+> Shopify                                                                       │
+  WooCommerce                                                                   │
+  WordPress                                                                     │
+                                                                                │
+? Enter search term / niche (e.g. coffee): coffee                              │
+╰─────────────────────────────────────────────────────────────────────────────╯
+```
+
+**Screenshot 2 – Live results with relevance scoring**
+```text
+Running discovery for Shopify + "coffee" (3 engines) ...
+✓ Query cache hit for 1/3 engines
+✓ 41 raw results → 18 unique domains after deduplication
+
+Top results (sorted by relevance_score):
+
+1. independentcoffee.com      score: 94   age: 412d   tech: Shopify,Stripe
+2. bluebean.coffee            score: 87   age:  89d   tech: Shopify
+3. craftroast.co              score: 81   age: 634d   tech: Shopify,WooCommerce
+
+Export results to CSV? (Y/n):
+```
+
+**Python library example**
+
 ```python
 import asyncio
 from dorkscout.dorks import get_dorks, build_query
@@ -826,7 +881,7 @@ Or install pre-commit hooks (see `.pre-commit-config.yaml`) to automatically run
 - [x] Create docs/architecture.md with data-flow diagrams from dork loading through enrichment to alerts
 - [x] Add ruff linting + formatting to pyproject.toml, CI workflow and pre-commit config
 - [x] Enhance /api/health with per-engine cache hit rates, DB query stats and last-prune timestamp
-- [ ] Update README quick-start with docker-compose one-liner and latest CLI wizard screenshots
+- [x] Update README quick-start with docker-compose one-liner and latest CLI wizard screenshots
 
 > 🤖 This roadmap is worked through continuously — ideas and PRs welcome!
 <!-- roadmap:end -->
